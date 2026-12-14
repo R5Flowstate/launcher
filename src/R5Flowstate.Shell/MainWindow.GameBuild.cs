@@ -118,6 +118,12 @@ public partial class MainWindow
             button.Foreground = (Brush)FindResource(build == active ? "PrimaryText" : "TextMuted");
         }
 
+        // R5F 2.1 is the product; Season 21 appears in setup only on a machine that already has it.
+        var s21Known = IsBuildFolder(_settings.S21InstallPath, GameBuild.S21) || IsBuildFolder(_settings.InstallPath, GameBuild.S21);
+        RbSetupS21.Visibility = s21Known ? Visibility.Visible : Visibility.Collapsed;
+        ColSetupS21.Width = s21Known ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        ColSetupGap.Width = s21Known ? new GridLength(10) : new GridLength(0);
+
         // S30.1 ships only the DirectX 12 image and serves no playtest ring.
         var s21Only = active == GameBuild.S30 ? Visibility.Collapsed : Visibility.Visible;
         RowUseDx12.Visibility = s21Only;

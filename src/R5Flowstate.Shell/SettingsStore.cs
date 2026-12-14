@@ -157,7 +157,7 @@ public static class SettingsStore
             s.FilterMapsByPlaylist = ReadBool(key, "FilterMapsByPlaylist", defaultValue: false);
             s.JoinWithoutDev = ReadBool(key, "JoinWithoutDev", defaultValue: true);
             s.SimpleMode = ReadBool(key, "SimpleMode", defaultValue: true);
-            s.SetupBuild = ReadBool(key, "SetupBuildS30", defaultValue: false) ? GameBuild.S30 : GameBuild.S21;
+            s.SetupBuild = ReadBool(key, "SetupBuildS30", defaultValue: true) ? GameBuild.S30 : GameBuild.S21;
 
             if (key.GetValue("DediPlaylist") is string pl && !string.IsNullOrWhiteSpace(pl))
                 s.DediPlaylist = pl;
@@ -416,7 +416,7 @@ public sealed class LauncherSettings
     public string S30InstallPath { get; set; } = string.Empty;
 
     /// <summary>The build a folder with no game in it will install.</summary>
-    public GameBuild SetupBuild { get; set; } = GameBuild.S21;
+    public GameBuild SetupBuild { get; set; } = GameBuild.S30;
     public string ClientLaunchArguments { get; set; } = string.Empty;
     public string DediLaunchArguments { get; set; } = string.Empty;
     public bool OfflineNoAuth { get; set; }

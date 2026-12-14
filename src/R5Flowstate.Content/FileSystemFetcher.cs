@@ -404,6 +404,7 @@ public sealed class FileSystemFetcher : IHttpFetcher, IDisposable
         await using (var input = await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false))
         {
             var chunk = new byte[81920];
+            var throttle = new ThrottleWindow();
             stall.CancelAfter(StallTimeout);
             while (true)
             {
@@ -425,6 +426,8 @@ public sealed class FileSystemFetcher : IHttpFetcher, IDisposable
                 onBytes?.Invoke(read);
                 if (RunControl is not null)
                     await RunControl.WaitIfPausedAsync(cancel).ConfigureAwait(false);
+                await throttle.PaceAsync(read, cancel).ConfigureAwait(false);
+                stall.CancelAfter(StallTimeout);
             }
         }
 
@@ -624,6 +627,7 @@ public sealed class FileSystemFetcher : IHttpFetcher, IDisposable
                     if (RunControl is not null)
                         await RunControl.WaitIfPausedAsync(cancel).ConfigureAwait(false);
                     await throttle.PaceAsync(read, cancel).ConfigureAwait(false);
+                    stall.CancelAfter(StallTimeout);
                     var now = DateTime.UtcNow;
                     if (done >= total || (now - lastReport).TotalMilliseconds >= 200)
                     {
@@ -678,34 +682,23 @@ public sealed class FileSystemFetcher : IHttpFetcher, IDisposable
             if (cap <= 0)
                 return;
 
-            while (true)
+            // Debt bucket: a read larger than one second of budget still passes, and the
+            // reader then sleeps until the bucket is back at zero.
+            TimeSpan wait;
+            lock (s_gate)
             {
-                TimeSpan wait;
-                lock (s_gate)
-                {
-                    var now = DateTime.UtcNow;
-                    var elapsed = (now - s_lastUtc).TotalSeconds;
-                    if (elapsed < 0)
-                        elapsed = 0;
-                    s_lastUtc = now;
-                    var refill = (long)(elapsed * cap);
-                    var ceiling = cap;
-                    s_tokens = Math.Min(ceiling, s_tokens + refill);
-                    if (s_tokens >= read)
-                    {
-                        s_tokens -= read;
-                        return;
-                    }
-
-                    var need = read - s_tokens;
-                    s_tokens = 0;
-                    wait = TimeSpan.FromSeconds(Math.Min(1.0, need / (double)cap));
-                }
-
-                if (wait <= TimeSpan.Zero)
+                var now = DateTime.UtcNow;
+                var elapsed = (now - s_lastUtc).TotalSeconds;
+                if (elapsed < 0)
+                    elapsed = 0;
+                s_lastUtc = now;
+                s_tokens = Math.Min(cap, s_tokens + (long)(elapsed * cap)) - read;
+                if (s_tokens >= 0)
                     return;
-                await Task.Delay(wait, cancel).ConfigureAwait(false);
+                wait = TimeSpan.FromSeconds(-s_tokens / (double)cap);
             }
+
+            await Task.Delay(wait, cancel).ConfigureAwait(false);
         }
     }
 

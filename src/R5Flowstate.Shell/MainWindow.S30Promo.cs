@@ -18,20 +18,51 @@ public partial class MainWindow
     /// <summary>Runs before the first paint; an explicit --build request wins.</summary>
     void PromoteS30AtStartup(bool buildRequested)
     {
-        if (buildRequested || GameBuilds.IsS30(_settings.InstallPath) || IsBuildFolder(_settings.S30InstallPath, GameBuild.S30))
+        if (buildRequested)
             return;
 
-        var current = _settings.InstallPath?.Trim() ?? string.Empty;
         _settings.SetupBuild = GameBuild.S30;
-        if (!IsBuildFolder(current, GameBuild.S21))
-            return;
+        var current = _settings.InstallPath?.Trim() ?? string.Empty;
+        var s30 = GameBuilds.IsS30(current) && IsBuildFolder(current, GameBuild.S30) ? current : _settings.S30InstallPath?.Trim();
 
-        _settings.S21InstallPath = current;
-        _settings.InstallPath = NewFolderFor(GameBuild.S30, current);
-        // The stranded-folder guard would otherwise send the empty R5F 2.0 folder straight back to Season 21.
-        _settings.PreviousInstallPath = string.Empty;
-        try { SettingsStore.Save(_settings); }
-        catch (Exception ex) { Log($"Settings save failed: {ex.Message}"); }
+        void Save()
+        {
+            try { SettingsStore.Save(_settings); }
+            catch (Exception ex) { Log($"Settings save failed: {ex.Message}"); }
+        }
+
+        // R5F 2.1 is the product: open on the S30.1 folder whenever it exists, even when another folder was last used.
+        if (IsBuildFolder(s30, GameBuild.S30))
+        {
+            if (!string.Equals(s30, current, StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsBuildFolder(current, GameBuild.S21))
+                    _settings.S21InstallPath = current;
+                _settings.InstallPath = s30!;
+                _settings.PreviousInstallPath = string.Empty;
+                Save();
+            }
+            return;
+        }
+
+        if (IsBuildFolder(current, GameBuild.S21))
+        {
+            // A Season 21 player keeps that install but lands on the S30.1 install screen.
+            _settings.S21InstallPath = current;
+            _settings.InstallPath = NewFolderFor(GameBuild.S30, current);
+            // The stranded-folder guard would otherwise send the empty R5F 2.1 folder straight back to Season 21.
+            _settings.PreviousInstallPath = string.Empty;
+            Save();
+            return;
+        }
+
+        // Nothing installed yet: land the first install in the S30 folder, not the bare default one.
+        if (NeedsSetup(current))
+        {
+            _settings.InstallPath = DefaultFolderFor(GameBuild.S30);
+            _settings.PreviousInstallPath = string.Empty;
+            Save();
+        }
     }
 
     string? ReplaceableS21Folder()

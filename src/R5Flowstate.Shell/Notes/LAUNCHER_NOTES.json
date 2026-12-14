@@ -3,6 +3,15 @@
   "kind": "notes",
   "entries": [
     {
+      "date": "14 Dec 2026",
+      "title": "Launcher 0.1.67",
+      "items": [
+        "Open on R5F 2.1 and install it by default; Season 21 is still selectable in Settings - Game",
+        "Install R5F 2.1 next to an existing Season 21 folder, keeping that folder intact",
+        "Fix downloads stalling when a speed limit is set"
+      ]
+    },
+    {
       "date": "19 Nov 2026",
       "title": "Launcher 0.1.66",
       "items": [

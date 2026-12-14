@@ -1697,8 +1697,8 @@
                           <Border x:Name="BarSetupSeasons" Margin="0,16,0,0">
             <Grid>
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="10"/>
+                <ColumnDefinition x:Name="ColSetupS21" Width="*"/>
+                <ColumnDefinition x:Name="ColSetupGap" Width="10"/>
                 <ColumnDefinition Width="*"/>
               </Grid.ColumnDefinitions>
               <RadioButton x:Name="RbSetupS21" Style="{StaticResource SeasonCard}"
