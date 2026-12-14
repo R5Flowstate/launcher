@@ -246,7 +246,7 @@ public static class OverlayPaths
     {
         ArgumentNullException.ThrowIfNull(officialStems);
         var r = Norm(rel).ToLowerInvariant();
-        if (r.Length == 0 || IsNavmesh(r))
+        if (r.Length == 0 || IsNavmesh(r) || IsAinGraph(r))
             return false;
         if (!r.StartsWith("platform/maps/", StringComparison.Ordinal) &&
             !r.StartsWith("maps/", StringComparison.Ordinal))
@@ -282,6 +282,17 @@ public static class OverlayPaths
         var r = Norm(rel).ToLowerInvariant();
         return r.StartsWith("maps/navmesh/", StringComparison.Ordinal)
                || r == "maps/navmesh";
+    }
+
+    /// <summary>
+    /// Manifest-owned AI navigation graphs. Not a loose disk map: the engine loads them
+    /// beside maps/navmesh, and the shadow-leftover sweep must never delete them.
+    /// </summary>
+    public static bool IsAinGraph(string? rel)
+    {
+        var r = Norm(rel).ToLowerInvariant();
+        return r.StartsWith("maps/graphs/", StringComparison.Ordinal)
+               || r == "maps/graphs";
     }
 
     /// <summary>

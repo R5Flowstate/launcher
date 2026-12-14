@@ -4,6 +4,13 @@
   "entries": [
     {
       "date": "14 Dec 2026",
+      "title": "Launcher 0.1.68",
+      "items": [
+        "Fix the R5F 2.1 file check deleting the AI navigation graphs and reporting corrupted files"
+      ]
+    },
+    {
+      "date": "14 Dec 2026",
       "title": "Launcher 0.1.67",
       "items": [
         "Open on R5F 2.1 and install it by default; Season 21 is still selectable in Settings - Game",
