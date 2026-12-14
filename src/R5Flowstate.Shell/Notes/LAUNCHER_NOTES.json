@@ -4,6 +4,13 @@
   "entries": [
     {
       "date": "14 Dec 2026",
+      "title": "Launcher 0.1.69",
+      "items": [
+        "Apply a launcher update before checking game files, so a fix always lands before a repair"
+      ]
+    },
+    {
+      "date": "14 Dec 2026",
       "title": "Launcher 0.1.68",
       "items": [
         "Fix the R5F 2.1 file check deleting the AI navigation graphs and reporting corrupted files"

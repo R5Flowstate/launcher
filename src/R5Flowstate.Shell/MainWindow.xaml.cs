@@ -5103,9 +5103,30 @@ public partial class MainWindow : Window
                 : Visibility.Visible;
     }
 
-    void KickShellSelfUpdate()
+    bool _shellUpdateAutoTried;
+
+    /// <summary>
+    /// Applies a staged shell update before the shell does file work, so any check or repair
+    /// runs on the new build. False while a game session or an install pass is in the way.
+    /// </summary>
+    bool TryApplyShellUpdateBeforeWork()
     {
-        // A restart during a scan costs nothing; during a write it would
+        if (_shellUpdateAutoTried || _windowClosing)
+            return false;
+        _shellUpdateAutoTried = true;
+        try
+        {
+            return ShellSelfUpdate.TryApplyIfIdle(ReadInstallPathBox(), () => _installBusy, Log);
+        }
+        catch (Exception ex)
+        {
+            Log("Shell update apply failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    void KickShellSelfUpdate()
+    {        // A restart during a scan costs nothing; during a write it would
         // interrupt a rename, so only an install blocks self-update.
         _ = ShellSelfUpdate.TryAsync(
             ReadInstallPathBox(),
@@ -5118,6 +5139,10 @@ public partial class MainWindow : Window
     {
         _shellUpdateState = state;
         _shellUpdateVer = version;
+        // A staged update is applied before any file work: the shell restarts on the new
+        // build, so a check or repair never runs on the code the update replaces.
+        if (state == ShellSelfUpdate.State.PendingRestart && TryApplyShellUpdateBeforeWork())
+            return;
         var text = state switch
         {
             ShellSelfUpdate.State.Available => Loc.Get("update_available"),
