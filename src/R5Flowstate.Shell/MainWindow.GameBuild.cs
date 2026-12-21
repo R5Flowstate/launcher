@@ -90,8 +90,25 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// The product label is the channel's marketing tag, so a season rename ships with the
+    /// channel and not with a launcher release. The string tables only carry the fallback.
+    /// </summary>
+    void ApplyChannelBuildLabel()
+    {
+        var tag = _manifest?.MarketingTag?.Trim();
+        if (string.IsNullOrEmpty(tag))
+            return;
+        if (ActiveBuild != GameBuild.S30)
+            return;
+        Loc.SetRuntime("game_build_s30", tag);
+        Loc.SetRuntime("tip_game_build", Loc.Format("tip_game_build_fmt", tag));
+        Loc.SetRuntime("tip_remove_s21_after", Loc.Format("tip_remove_s21_after_fmt", tag));
+    }
+
     void PaintBuildUi(GameBuild active)
     {
+        ApplyChannelBuildLabel();
         string Tag(GameBuild build)
         {
             if (build == active)

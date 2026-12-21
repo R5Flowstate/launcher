@@ -23,9 +23,29 @@ public static class HostInstaller
 {
     public static readonly string[] TrackOrder = { "server", "platform" };
 
+    /// <summary>
+    /// A folder holds one game: once anything is installed, the configured game must be the one on disk.
+    /// Null when the config may be used with this folder.
+    /// </summary>
+    public static string? GameProblem(string installPath, HostConfig config)
+    {
+        if (!HostRings.RingAvailable(config.Game, config.Ring))
+            return HostRings.S30PlaytestRefusal;
+        if (!File.Exists(HostState.StatePath(installPath)))
+            return null;
+        var onDisk = GameBuilds.Detect(installPath);
+        if (onDisk == config.Game)
+            return null;
+        return "This folder holds an " + HostRings.Name(onDisk).ToUpperInvariant() + " server, not "
+            + HostRings.Name(config.Game).ToUpperInvariant() + ". Create a new folder for the other game.";
+    }
+
     public static async Task<HostUpdateCheck> CheckAsync(
         string installPath, HostConfig config, IHttpFetcher fetcher, CancellationToken cancel = default)
     {
+        if (GameProblem(installPath, config) is { } problem)
+            throw new InvalidOperationException(problem);
+
         var channel = await ChannelSource.LoadAsync(
             config.EffectiveChannelUrl, fetcher, HostConfig.HostDir(installPath), cancel).ConfigureAwait(false);
 
@@ -82,7 +102,11 @@ public static class HostInstaller
             ?? throw new InvalidOperationException("Another installer holds this folder: " + holder);
 
         var check = await CheckAsync(installPath, config, fetcher, cancel).ConfigureAwait(false);
+        // Before any file lands, so an interrupted S30 install still reads as S30.
+        if (config.Game == GameBuild.S30)
+            GameBuilds.MarkS30(installPath);
         var state = HostState.Load(installPath);
+        state.Game = HostRings.Name(config.Game);
 
         // A server step rewrites overlay files with its own copies, so the
         // platform tip must settle again after it.

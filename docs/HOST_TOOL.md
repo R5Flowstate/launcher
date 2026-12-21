@@ -10,8 +10,15 @@ changed.
 r5f-host install --path D:\R5FServer
 ```
 
+`--game s30` (R5F 2.x) or `--game s21` (R5F 1.3) picks the game. A new empty
+folder defaults to s30; a folder that already has a host install keeps its game.
+Adopting a folder that already holds a server needs an explicit `--game`. A folder
+holds one game: to host the other one, install into a new folder (`r5f-host game`
+only works before anything is installed).
+
 `--ring playtest` installs the playtest build instead of live. Playtest servers
-are only listed to players who joined playtests in the launcher.
+are only listed to players who joined playtests in the launcher. S30 has no
+playtest ring yet; `--game s30 --ring playtest` is refused.
 
 The install creates one instance called `main` on port 37015.
 

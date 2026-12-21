@@ -915,6 +915,7 @@ public partial class MainWindow : Window
                             .GetAwaiter().GetResult();
                     }).ConfigureAwait(true);
                     _manifest = manifest;
+                    ApplyChannelBuildLabel();
                     InvalidateHealthMemo();
                     ApplyRingBadge();
                     var remoteGate = _manifest.EffectiveGateName;

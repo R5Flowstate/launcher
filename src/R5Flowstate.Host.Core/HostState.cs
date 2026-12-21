@@ -9,6 +9,9 @@ public sealed class HostState
     [JsonPropertyName("tracks")]
     public Dictionary<string, HostTrackState> Tracks { get; set; } = new(StringComparer.Ordinal);
 
+    [JsonPropertyName("game")]
+    public string? Game { get; set; }
+
     [JsonPropertyName("gate_name")]
     public string? GateName { get; set; }
 

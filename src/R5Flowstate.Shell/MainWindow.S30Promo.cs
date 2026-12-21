@@ -83,7 +83,7 @@ public partial class MainWindow
         if (s21 is null)
             return;
 
-        TxtRemoveS21After.Text = Loc.Format("remove_s21_after",
+        TxtRemoveS21After.Text = Loc.Format("remove_s21_after", Loc.Get("game_build_s30"),
             _s21SizeBytes > 0 && s21 == _s21SizePath ? FormatBytes(_s21SizeBytes) : Loc.Get("uninstall_size_unknown"));
         if (s21 == _s21SizePath)
             return;

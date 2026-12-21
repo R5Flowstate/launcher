@@ -13,6 +13,9 @@ namespace R5Flowstate.HostGui;
 /// </summary>
 sealed class ToolUpdate
 {
+    static readonly string ToolVersion =
+        typeof(ToolUpdate).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
     readonly UpdateManager? _mgr;
     UpdateInfo? _info;
 
@@ -68,7 +71,7 @@ sealed class ToolUpdate
         {
             var http = base.CreateHttpClient(headers, timeout);
             http.DefaultRequestHeaders.Remove("User-Agent");
-            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "R5FlowstateServer/0.2.3");
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "R5FlowstateServer/" + ToolVersion);
             return http;
         }
     }

@@ -203,10 +203,30 @@ public partial class MainWindow : Window
         _running.Clear();
         _console.Clear();
 
+        var hadConfig = File.Exists(HostConfig.ConfigPath(full));
         _cfg = HostConfig.Load(full);
         if (_cfg.Instances.Count == 0)
             _cfg.Instances.Add(new HostInstance { Name = "main" });
-        CmbRing.SelectedIndex = _cfg.Ring == HostRing.Playtest ? 1 : 0;
+        var gameLocked = File.Exists(HostState.StatePath(full));
+        if (gameLocked)
+            _cfg.Game = GameBuilds.Detect(full);
+        else if (!hadConfig)
+            _cfg.Game = File.Exists(Path.Combine(full, ProcessSpawner.DediExeName)) ? GameBuilds.Detect(full) : GameBuild.S30;
+        if (!HostRings.RingAvailable(_cfg.Game, _cfg.Ring))
+            _cfg.Ring = HostRing.Live;
+        _loadingForm = true;
+        try
+        {
+            CmbGame.SelectedIndex = _cfg.Game == GameBuild.S30 ? 0 : 1;
+            CmbGame.IsEnabled = !gameLocked;
+            CmbGame.ToolTip = gameLocked ? "This folder holds this game. Pick a new folder for the other one." : null;
+            CmbRing.SelectedIndex = _cfg.Ring == HostRing.Playtest ? 1 : 0;
+            ApplyRingAvailability();
+        }
+        finally
+        {
+            _loadingForm = false;
+        }
         ReloadCatalog();
         RefreshInstanceList("main");
         RefreshVersions();
@@ -217,6 +237,34 @@ public partial class MainWindow : Window
     bool IsInstalled => !string.IsNullOrEmpty(_path) && File.Exists(HostState.StatePath(_path))
                         && File.Exists(Path.Combine(_path, ProcessSpawner.DediExeName));
 
+    void ApplyRingAvailability()
+    {
+        var playtest = HostRings.RingAvailable(_cfg.Game, HostRing.Playtest);
+        RingPlaytestItem.IsEnabled = playtest;
+        RingPlaytestItem.ToolTip = playtest ? null : "No S30 playtest channel yet.";
+    }
+
+    void OnGameChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_path) || _loadingForm || !CmbGame.IsEnabled)
+            return;
+        var game = CmbGame.SelectedIndex == 0 ? GameBuild.S30 : GameBuild.S21;
+        if (game == _cfg.Game)
+            return;
+        _cfg.Game = game;
+        if (!HostRings.RingAvailable(game, _cfg.Ring))
+        {
+            _cfg.Ring = HostRing.Live;
+            _loadingForm = true;
+            CmbRing.SelectedIndex = 0;
+            _loadingForm = false;
+        }
+        ApplyRingAvailability();
+        SaveConfig();
+        RefreshVersions();
+        _ = CheckAsync(quiet: false);
+    }
+
     void OnRingChanged(object sender, SelectionChangedEventArgs e)
     {
         if (string.IsNullOrEmpty(_path) || _loadingForm)
@@ -224,6 +272,12 @@ public partial class MainWindow : Window
         var ring = CmbRing.SelectedIndex == 1 ? HostRing.Playtest : HostRing.Live;
         if (ring == _cfg.Ring)
             return;
+        if (!HostRings.RingAvailable(_cfg.Game, ring))
+        {
+            CmbRing.SelectedIndex = 0;
+            SetStatus(HostRings.S30PlaytestRefusal);
+            return;
+        }
         if (ring == HostRing.Playtest && MessageBox.Show(this,
                 "Playtest builds are unfinished and only playtest players can see these servers. Switch?",
                 Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
@@ -352,8 +406,8 @@ public partial class MainWindow : Window
             return;
         var state = HostState.Load(_path);
         TxtVersions.Text = state.Tracks.Count == 0
-            ? "Not installed in " + _path
-            : $"{HostRings.Name(_cfg.Ring)}  ·  {state.MarketingTag ?? "-"}  ·  " +
+            ? HostRings.Name(_cfg.Game).ToUpperInvariant() + " not installed in " + _path
+            : $"{HostRings.Name(_cfg.Game).ToUpperInvariant()} {HostRings.Name(_cfg.Ring)}  ·  {state.MarketingTag ?? "-"}  ·  " +
               string.Join("  ·  ", state.Tracks.Select(t => t.Key + " " + t.Value.CatalogVersion)) +
               $"  ·  gate {state.GateName ?? "-"}";
     }

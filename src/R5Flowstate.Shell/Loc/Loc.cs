@@ -28,6 +28,28 @@ public sealed class Loc : INotifyPropertyChanged
     Dictionary<string, string> _english = new(StringComparer.OrdinalIgnoreCase);
     string _code = DefaultCode;
 
+    /// <summary>
+    /// Values that come from the live channel (the product label), not from the string
+    /// tables: a season rename must not need a launcher release.
+    /// </summary>
+    static readonly Dictionary<string, string> s_runtime = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool SetRuntime(string key, string? value)
+    {
+        if (string.IsNullOrEmpty(key))
+            return false;
+        var next = (value ?? string.Empty).Trim();
+        string? old = s_runtime.TryGetValue(key, out var have) ? have : null;
+        if (string.Equals(old, next, StringComparison.Ordinal))
+            return false;
+        if (next.Length == 0)
+            s_runtime.Remove(key);
+        else
+            s_runtime[key] = next;
+        Instance.PropertyChanged?.Invoke(Instance, new PropertyChangedEventArgs("Item[]"));
+        return true;
+    }
+
     public static string Code => Instance._code;
 
     public static event EventHandler? LanguageChanged;
@@ -54,6 +76,11 @@ public sealed class Loc : INotifyPropertyChanged
         value = string.Empty;
         if (string.IsNullOrEmpty(key))
             return false;
+        if (s_runtime.TryGetValue(key, out var rt) && rt.Length > 0)
+        {
+            value = rt;
+            return true;
+        }
         if (Instance._current.TryGetValue(key, out var s) && s.Length > 0)
         {
             value = s;

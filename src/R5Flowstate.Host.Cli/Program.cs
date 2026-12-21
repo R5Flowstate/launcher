@@ -11,11 +11,15 @@ static class Program
     const string Usage = """
         r5f-host -- R5Flowstate dedicated server host
 
-          install  --path DIR [--ring live|playtest]   first install (or adopt a folder)
+          install  --path DIR [--game s21|s30] [--ring live|playtest]
+                                                       first install (or adopt a folder); a new
+                                                       folder defaults to s30, an existing one
+                                                       keeps its game
           check                                        is an update available
           update   [--repair]                          bring files to the channel tip
           status   [--json]                            versions, instances, running pids
           ring     live|playtest                       switch ring (run update after)
+          game     s21|s30                             pick the game before anything is installed
 
           instance add NAME [options]                  new server instance
           instance set NAME [options]                  change one
@@ -63,6 +67,7 @@ static class Program
                 "update" => await Update(a, cts.Token),
                 "status" => Status(a),
                 "ring" => Ring(a),
+                "game" => Game(a),
                 "instance" => Instance(a),
                 "run" => await Run(a, cts.Token),
                 "stop" => Stop(a),
@@ -113,7 +118,22 @@ static class Program
         if (InstallPathPolicy.IsForbidden(path, AppContext.BaseDirectory))
             return Fail(path + " cannot hold a server install (Program Files, the launcher folder, or AppData)");
 
+        var hadConfig = File.Exists(HostConfig.ConfigPath(path));
         var cfg = HostConfig.Load(path);
+        var gameArg = a.Get("game");
+        if (!hadConfig && gameArg is null)
+        {
+            // A dedi zip folder carries no client worker, so the folder cannot say which game it is.
+            if (File.Exists(Path.Combine(path, ProcessSpawner.DediExeName)) && !GameBuilds.HasS30Worker(path))
+                return Fail(path + " already holds a server; pass --game s21 or --game s30 to adopt it");
+            cfg.Game = File.Exists(Path.Combine(path, ProcessSpawner.DediExeName)) ? GameBuilds.Detect(path) : GameBuild.S30;
+        }
+        if (gameArg is not null)
+        {
+            if (!HostRings.TryParseGame(gameArg, out var game))
+                return Fail("game must be s21 or s30");
+            cfg.Game = game;
+        }
         if (a.Get("ring") is { } r)
         {
             if (!HostRings.TryParse(r, out var ring))
@@ -122,6 +142,8 @@ static class Program
         }
         if (a.Get("channel") is { } ch)
             cfg.ChannelUrl = ch;
+        if (HostInstaller.GameProblem(path, cfg) is { } problem)
+            return Fail(problem);
         if (cfg.Instances.Count == 0)
             cfg.Instances.Add(new HostInstance { Name = "main" });
         Directory.CreateDirectory(path);
@@ -131,7 +153,7 @@ static class Program
             if (!File.Exists(InstanceCfg.PathFor(path, inst)))
                 InstanceCfg.Write(path, inst, new InstanceCfg.Secrets { RconPassword = InstanceCfg.NewRconPassword() });
         }
-        Console.WriteLine("ring " + HostRings.Name(cfg.Ring) + "  channel " + cfg.EffectiveChannelUrl);
+        Console.WriteLine(Where(cfg));
         return await DoUpdate(path, cfg, repair: false, cancel);
     }
 
@@ -139,6 +161,7 @@ static class Program
     {
         var path = ResolvePath(a);
         var cfg = HostConfig.Load(path);
+        Console.WriteLine(Where(cfg));
         using var fetcher = new FileSystemFetcher();
         var check = await HostInstaller.CheckAsync(path, cfg, fetcher, cancel);
         foreach (var t in check.Tracks)
@@ -152,7 +175,9 @@ static class Program
     static async Task<int> Update(Args a, CancellationToken cancel)
     {
         var path = ResolvePath(a);
-        return await DoUpdate(path, HostConfig.Load(path), a.Has("repair"), cancel);
+        var cfg = HostConfig.Load(path);
+        Console.WriteLine(Where(cfg));
+        return await DoUpdate(path, cfg, a.Has("repair"), cancel);
     }
 
     static async Task<int> DoUpdate(string path, HostConfig cfg, bool repair, CancellationToken cancel)
@@ -191,7 +216,9 @@ static class Program
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 path,
+                game = HostRings.Name(cfg.Game),
                 ring = HostRings.Name(cfg.Ring),
+                channel = cfg.EffectiveChannelUrl,
                 gate = state.GateName,
                 tracks = state.Tracks,
                 instances = cfg.Instances.Select(i => new
@@ -208,7 +235,7 @@ static class Program
             return 0;
         }
         Console.WriteLine("install  " + path);
-        Console.WriteLine("ring     " + HostRings.Name(cfg.Ring) + "  gate " + (state.GateName ?? "-"));
+        Console.WriteLine(Where(cfg) + "  gate " + (state.GateName ?? "-"));
         foreach (var (name, t) in state.Tracks)
             Console.WriteLine($"{name,-9}{t.CatalogVersion}");
         foreach (var i in cfg.Instances)
@@ -225,11 +252,36 @@ static class Program
         if (a.Positional.Count < 2 || !HostRings.TryParse(a.Positional[1], out var ring))
             return Fail("usage: r5f-host ring live|playtest");
         var cfg = HostConfig.Load(path);
+        if (!HostRings.RingAvailable(cfg.Game, ring))
+            return Fail(HostRings.S30PlaytestRefusal);
         cfg.Ring = ring;
         cfg.Save(path);
         Console.WriteLine("ring " + HostRings.Name(ring) + "; run 'r5f-host update' to switch files");
         return 0;
     }
+
+    static int Game(Args a)
+    {
+        var path = ResolvePath(a);
+        if (a.Positional.Count < 2 || !HostRings.TryParseGame(a.Positional[1], out var game))
+            return Fail("usage: r5f-host game s21|s30");
+        if (File.Exists(HostState.StatePath(path)) && GameBuilds.Detect(path) != game)
+            return Fail("this folder already holds a " + HostRings.Name(GameBuilds.Detect(path)).ToUpperInvariant()
+                        + " server; create a new folder for the other game");
+        var cfg = HostConfig.Load(path);
+        cfg.Game = game;
+        if (!HostRings.RingAvailable(game, cfg.Ring))
+        {
+            cfg.Ring = HostRing.Live;
+            Console.WriteLine("ring live (" + HostRings.Name(game) + " has no playtest channel)");
+        }
+        cfg.Save(path);
+        Console.WriteLine(Where(cfg));
+        return 0;
+    }
+
+    static string Where(HostConfig cfg) =>
+        "game " + HostRings.Name(cfg.Game) + "  ring " + HostRings.Name(cfg.Ring) + "  channel " + cfg.EffectiveChannelUrl;
 
     static int Instance(Args a)
     {

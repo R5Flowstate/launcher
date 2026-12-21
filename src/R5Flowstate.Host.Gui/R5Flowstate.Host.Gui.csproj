@@ -11,7 +11,7 @@
     <ApplicationIcon>..\R5Flowstate.Shell\Assets\app.ico</ApplicationIcon>
     <StartupObject>R5Flowstate.HostGui.Program</StartupObject>
     <!-- pack_host_velopack.ps1 and the UI both read this. -->
-    <Version>0.2.3</Version>
+    <Version>0.2.4</Version>
     <InformationalVersion>$(Version)</InformationalVersion>
   </PropertyGroup>
 

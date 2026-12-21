@@ -4,6 +4,13 @@
   "entries": [
     {
       "date": "14 Dec 2026",
+      "title": "Launcher 0.1.70",
+      "items": [
+        "Show R5F 2.1 in the launcher instead of R5F 2.0"
+      ]
+    },
+    {
+      "date": "14 Dec 2026",
       "title": "Launcher 0.1.69",
       "items": [
         "Apply a launcher update before checking game files, so a fix always lands before a repair"

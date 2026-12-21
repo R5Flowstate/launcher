@@ -22,6 +22,11 @@ public sealed class HostConfig
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public HostRing Ring { get; set; } = HostRing.Live;
 
+    /// <summary>Which game this folder serves. A host.json written before S30 support has none: S21.</summary>
+    [JsonPropertyName("game")]
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public GameBuild Game { get; set; } = GameBuild.S21;
+
     /// <summary>Operator override for testing; must still pass the CHANNEL host allowlist.</summary>
     [JsonPropertyName("channel_url")]
     public string? ChannelUrl { get; set; }
@@ -40,7 +45,7 @@ public sealed class HostConfig
     public List<HostInstance> Instances { get; set; } = new();
 
     public string EffectiveChannelUrl =>
-        string.IsNullOrWhiteSpace(ChannelUrl) ? HostRings.DedicatedChannelUrl(Ring) : ChannelUrl!;
+        string.IsNullOrWhiteSpace(ChannelUrl) ? HostRings.DedicatedChannelUrl(Game, Ring) : ChannelUrl!;
 
     public HostInstance? Find(string name) =>
         Instances.FirstOrDefault(i => string.Equals(i.Name, name, StringComparison.OrdinalIgnoreCase));
