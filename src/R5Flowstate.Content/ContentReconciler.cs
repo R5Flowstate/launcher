@@ -55,6 +55,8 @@ public sealed class ReconcilePlan
     public Dictionary<string, InstallFileState> Verified { get; } =
         new(StringComparer.OrdinalIgnoreCase);
 
+    internal ShippedFileHistory? Shipped { get; set; }
+
     public IEnumerable<FileAction> Work =>
         Actions.Where(a => a.Kind is FileActionKind.Fetch or FileActionKind.FetchChunks);
 
@@ -118,7 +120,7 @@ public static class ContentReconciler
         if (string.IsNullOrWhiteSpace(installPath))
             throw new ArgumentException("Install path is required.", nameof(installPath));
 
-        var plan = new ReconcilePlan();
+        var plan = new ReconcilePlan { Shipped = new ShippedFileHistory(installPath) };
         var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var officialStems = OverlayPaths.OfficialMapStems(manifest.Files.Select(f => f.Path));
         var total = manifest.Files.Count;
@@ -284,7 +286,8 @@ public static class ContentReconciler
             var known = Lookup(index, entry.Path);
             if (known is not null && known.StatMatches(info.Length, mtime))
             {
-                if (KeepRecordedEdit(known, entry.Path, overlay))
+                if (KeepRecordedEdit(known, entry.Path, overlay) &&
+                    !IsOldOfficial(plan, entry, full, overlay))
                     return new FileAction(entry.Path, entry, FileActionKind.KeepPlayerEdit);
                 if (!known.PlayerEdited &&
                     string.Equals(known.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -330,17 +333,26 @@ public static class ContentReconciler
     }
 
     /// <summary>
-    /// KeepEdits: any overlay/optional mismatch is the player's.
-    /// KeepAll: keep what they changed; a tip that moved under an
-    /// untouched official file is still an update.
+    /// KeepEdits must not hold back a file an earlier release shipped: the
+    /// player would run the old DLLs against the new content.
+    /// </summary>
+    static bool IsOldOfficial(
+        ReconcilePlan plan, ContentFile entry, string full, OverlayExtractPolicy overlay) =>
+        overlay == OverlayExtractPolicy.KeepEdits &&
+        plan.Shipped is { } shipped && shipped.Contains(entry.Path, full);
+
+    /// <summary>
+    /// Keep what the player changed. A tip that moved under an untouched
+    /// official file is still an update.
     /// </summary>
     static bool ShouldKeepDiff(
-        ContentFile entry, string full, InstallFilesIndex? index, OverlayExtractPolicy overlay)
+        ContentFile entry, string full, InstallFilesIndex? index, OverlayExtractPolicy overlay,
+        ReconcilePlan plan)
     {
         if (!OverlayExtractPolicies.Keeps(overlay, entry.Path))
             return false;
-        if (overlay != OverlayExtractPolicy.KeepAll)
-            return true;
+        if (IsOldOfficial(plan, entry, full, overlay))
+            return false;
 
         var known = Lookup(index, entry.Path);
         if (known is null)
@@ -384,7 +396,7 @@ public static class ContentReconciler
         bool restoreMapPayloads,
         List<int>? knownMissingChunks = null)
     {
-        if (ShouldKeepDiff(entry, full, index, overlay))
+        if (ShouldKeepDiff(entry, full, index, overlay, plan))
             return new FileAction(entry.Path, entry, FileActionKind.KeepPlayerEdit);
         _ = restoreMapPayloads;
 

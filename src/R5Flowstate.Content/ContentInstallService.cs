@@ -196,7 +196,8 @@ public static class ContentInstallService
         Func<OverlayEditReport, OverlayExtractPolicy>? decideOverlay = null,
         bool allowContent = true,
         bool allowPlatform = true,
-        bool keepLocalFiles = false)
+        bool keepLocalFiles = false,
+        InstallRunControl? runControl = null)
     {
         ArgumentNullException.ThrowIfNull(channel);
 
@@ -219,6 +220,7 @@ public static class ContentInstallService
             // The files are known broken -- that is why this ran -- so the
             // recorded version must not be allowed to short-circuit the work.
             await InstallAsync(channel, mode, installPath, fetcher, progress, cancel,
+                    runControl: runControl,
                     decideOverlay: decideOverlay,
                     allowContent: allowContent,
                     allowPlatform: allowPlatform,
@@ -235,6 +237,7 @@ public static class ContentInstallService
                 ? (requireServer ? InstallMode.Full : InstallMode.ClientOnly)
                 : InstallMode.DedicatedOnly;
             await InstallAsync(channel, mode, installPath, fetcher, progress, cancel,
+                    runControl: runControl,
                     decideOverlay: decideOverlay,
                     allowContent: allowContent,
                     allowPlatform: allowPlatform,
@@ -249,6 +252,7 @@ public static class ContentInstallService
                 ? (requireServer ? InstallMode.Full : InstallMode.ClientOnly)
                 : InstallMode.DedicatedOnly;
             await InstallAsync(channel, mode, installPath, fetcher, progress, cancel,
+                    runControl: runControl,
                     decideOverlay: decideOverlay,
                     allowContent: allowContent,
                     allowPlatform: allowPlatform,

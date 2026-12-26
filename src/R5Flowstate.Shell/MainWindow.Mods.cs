@@ -5,6 +5,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using Microsoft.Win32;
 using R5Flowstate.Content;
@@ -111,6 +112,7 @@ public partial class MainWindow
     bool _modQueueRunning;
     bool _modsBusy;
     bool _suppressModEvents;
+    bool _suppressCommunityToggle;
     bool _suppressDediModEvents;
     int _dediModPolicy;
     bool _dediModPolicyLoaded;
@@ -172,6 +174,8 @@ public partial class MainWindow
             BtnModsImport.IsEnabled = !busy;
         if (BtnModsExport is not null)
             BtnModsExport.IsEnabled = !busy;
+        if (BtnModsPause is not null)
+            BtnModsPause.IsEnabled = !busy;
     }
 
     string ModsInstallRoot() => TxtInstallRoot?.Text?.Trim() ?? string.Empty;
@@ -229,7 +233,7 @@ public partial class MainWindow
         if (BtnModsSectionBrowse is not null)
             BtnModsSectionBrowse.Visibility = catalog;
         if (BtnModsShare is not null)
-            BtnModsShare.Visibility = catalog;
+            BtnModsShare.Visibility = IsBasicLayout ? Visibility.Collapsed : catalog;
         if (BtnModsSectionDownloads is not null)
             BtnModsSectionDownloads.Visibility = _modQueue.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (ListModsQueue is not null && ListModsQueue.ItemsSource is null)
@@ -245,6 +249,27 @@ public partial class MainWindow
         if (PanelModsDownloads is not null)
             PanelModsDownloads.Visibility = _modsSection == ModsSection.Downloads ? Visibility.Visible : Visibility.Collapsed;
         UpdateModsSectionLabels();
+        if (_modsSection == ModsSection.Browse)
+            SyncBrowseEmptyStatus();
+    }
+
+    /// <summary>The store can be legitimately empty (nothing declared for this build yet); say so instead of a blank pane.</summary>
+    void SyncBrowseEmptyStatus()
+    {
+        if (!ThunderstoreLive || _modsSection != ModsSection.Browse)
+            return;
+        if (_catalogLoad is { IsCompleted: false })
+            return;
+        var s30 = GameBuilds.IsS30(TxtInstallRoot?.Text?.Trim() ?? string.Empty);
+        var emptyKey = s30 ? "mods_browse_empty_build" : "mods_browse_empty";
+        var emptyText = s30 ? Loc.Format(emptyKey, Loc.Get("game_build_s30")) : Loc.Get(emptyKey);
+        if (_browseRows.Count == 0)
+        {
+            SetModsStatus(emptyText);
+            return;
+        }
+        if (_modsStatus == emptyText || _modsStatus == Loc.Get("mods_catalog_loading"))
+            SetModsStatus(string.Empty);
     }
 
     void UpdateModsSectionLabels()
@@ -280,6 +305,7 @@ public partial class MainWindow
             BtnModsFilterOff.Content = Loc.Format("mods_filter_off", _modRows.Count(r => !r.Enabled));
             BtnModsFilterUpd.Content = Loc.Format("mods_filter_upd", updates);
         }
+        PaintModsPause();
 
         if (BtnModsUpdateAll is not null)
         {
@@ -317,6 +343,7 @@ public partial class MainWindow
 
     async Task RefreshModsPanelAsync()
     {
+        SyncCommunityToggle();
         ApplyModsSection();
         SweepModStaging();
         await RefreshInstalledModsAsync().ConfigureAwait(true);
@@ -325,6 +352,120 @@ public partial class MainWindow
         UpdateQueueUi();
         _ = EnsureCatalogAsync(force: false, reportErrors: _modsSection == ModsSection.Browse);
     }
+
+    // ------------------------------------------------------------------ community lane
+
+    void SyncCommunityToggle()
+    {
+        if (ChkAllowCommunityMods is null)
+            return;
+        _suppressCommunityToggle = true;
+        try
+        {
+            ChkAllowCommunityMods.IsChecked = _settings.AllowCommunityMods;
+        }
+        finally
+        {
+            _suppressCommunityToggle = false;
+        }
+    }
+
+    void OnAllowCommunityModsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressCommunityToggle || ChkAllowCommunityMods is null)
+            return;
+        var wanted = ChkAllowCommunityMods.IsChecked == true;
+        if (wanted == _settings.AllowCommunityMods)
+            return;
+        if (wanted && !ConfirmCommunityConsent())
+        {
+            SyncCommunityToggle();
+            return;
+        }
+
+        _settings.AllowCommunityMods = wanted;
+        try
+        {
+            SettingsStore.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            Log("Settings: save failed: " + ex.Message);
+        }
+
+        Log("Mods: community mods " + (wanted ? "allowed" : "blocked"));
+    }
+
+    bool ConfirmCommunityConsent() =>
+        MessageBox.Show(this, Loc.Get("mods_allow_community_confirm"), Loc.Get("mods_allow_community"),
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    bool AskEnableCommunityMods()
+    {
+        if (_settings.AllowCommunityMods)
+            return true;
+        var ans = MessageBox.Show(this, Loc.Get("mods_community_off_body"), Loc.Get("mods_allow_community"),
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.Yes);
+        if (ans != MessageBoxResult.Yes || !ConfirmCommunityConsent())
+            return false;
+        _settings.AllowCommunityMods = true;
+        try
+        {
+            SettingsStore.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            Log("Settings: save failed: " + ex.Message);
+        }
+
+        SyncCommunityToggle();
+        return true;
+    }
+
+    static string CapabilityCardText(ModCapabilities cap)
+    {
+        var lines = new List<string>();
+        if (cap.Replaces.Count > 0)
+            lines.Add(Loc.Format("mods_cap_replaces", string.Join(", ", cap.Replaces)));
+        if (cap.HttpHosts.Count > 0)
+            lines.Add(Loc.Format("mods_cap_contacts", string.Join(", ", cap.HttpHosts)));
+        if (cap.WeaponPatches.Count > 0)
+            lines.Add(Loc.Format("mods_cap_weapon_patches", string.Join(", ", cap.WeaponPatches)));
+        if (cap.Plugins.Count > 0)
+        {
+            var parts = cap.Plugins.Select(p =>
+            {
+                var text = p.Id + "@" + p.Version + " (" + p.Tier + ", " + p.Realm + ")";
+                if (p.Caps.Count > 0)
+                    text += " [" + string.Join(", ", p.Caps) + "]";
+                if (p.Hosts.Count > 0)
+                    text += "; " + Loc.Format("mods_cap_contacts", string.Join(", ", p.Hosts));
+                return text;
+            });
+            lines.Add(Loc.Format("mods_cap_plugins", string.Join("; ", parts)));
+        }
+
+        if (cap.Scripts > 0 || cap.Wraps > 0 || cap.Paks > 0 || cap.Maps > 0)
+            lines.Add(Loc.Format("mods_cap_counts", cap.Scripts, cap.Wraps, cap.Paks, cap.Maps));
+        if (lines.Count == 0)
+            return Loc.Get("mods_cap_none");
+        return string.Join("\n", lines);
+    }
+
+    bool ConfirmCommunityInstall(StagedCommunityMod staged)
+    {
+        var body = CapabilityCardText(staged.Capabilities) + "\n\n" + Loc.Get("mods_allow_community_confirm");
+        return ModPlanWindow.Ask(this, new ModPlanSpec
+        {
+            Kicker = Loc.Get("mods_badge_community"),
+            Headline = Loc.Format("mods_community_confirm_title", string.IsNullOrWhiteSpace(staged.Id) ? staged.Folder : staged.Id),
+            Body = body,
+            PrimaryText = Loc.Get("mods_install"),
+        });
+    }
+
+    bool IsVerifiedStep(ModInstallStep step, CuratedList? curated) =>
+        curated?.FindVersion(step.Package.FullName, step.Version.VersionNumber) is not null;
 
     void SweepModStaging()
     {
@@ -378,6 +519,7 @@ public partial class MainWindow
         if (!ModsRootUsable(root))
         {
             _modRows.Clear();
+            CommunityRowInfo.SetInstalled(new Dictionary<string, string>());
             BindInstalledMods();
             UpdateBrowseInstalledState();
             UpdateModsSectionLabels();
@@ -389,6 +531,7 @@ public partial class MainWindow
         {
             var skipped = new List<string>();
             var curated = _curated;
+            var communityCaps = new Dictionary<string, ModCapabilities?>(StringComparer.OrdinalIgnoreCase);
             var found = await Task.Run(() =>
             {
                 var revokedFrom = curated ?? CuratedCatalog.LoadLastKnown(root);
@@ -403,14 +546,53 @@ public partial class MainWindow
 
                 var mods = ModsStore.Discover(root, skipped);
                 var records = VerifiedInstalls.Read(root);
+                var community = CommunityInstalls.Read(root);
+                string modsDir;
+                try
+                {
+                    modsDir = ModsStore.ModsDirectory(root);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                {
+                    modsDir = string.Empty;
+                }
+
+                foreach (var m in mods)
+                {
+                    var haveVersion = string.IsNullOrWhiteSpace(m.ThunderstoreVersion) ? m.Version : m.ThunderstoreVersion;
+                    if (!CommunityInstalls.HasRecord(community, m.FolderName, haveVersion))
+                        continue;
+                    ModCapabilities? cap = null;
+                    try
+                    {
+                        if (modsDir.Length > 0 && SafePath.TryJoin(modsDir, m.FolderName, out var modDir))
+                            cap = ModCapabilities.Analyze(modDir);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                    {
+                        cap = null;
+                    }
+
+                    communityCaps[m.FolderName] = cap;
+                }
+
                 return mods.Select(m => (Mod: m,
                     Verified: VerifiedInstalls.IsVerified(root, m, records, curated),
                     Revoked: VerifiedInstalls.IsRevoked(m, revokedFrom))).ToList();
             }).ConfigureAwait(true);
 
+            var communityDetails = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (folder, cap) in communityCaps)
+            {
+                communityDetails[folder] = cap is null
+                    ? Loc.Get("mods_badge_community")
+                    : Loc.Format("mods_community_detail", CapabilityCardText(cap).Replace("\n", "  |  "));
+            }
+
+            CommunityRowInfo.SetInstalled(communityDetails);
             _modRows.Clear();
             foreach (var (mod, verified, revoked) in found)
-                _modRows.Add(new ModRowViewModel(mod, verified, revoked));
+                _modRows.Add(new ModRowViewModel(mod, verified, revoked, communityCaps.ContainsKey(mod.FolderName)));
             ApplyCatalogToInstalled();
 
             BindInstalledMods();
@@ -522,6 +704,21 @@ public partial class MainWindow
         BindInstalledMods();
     }
 
+    void SyncModPlugins(string root, string folder, bool enabled)
+    {
+        try
+        {
+            if (!enabled)
+                CommunityInstalls.DetachModPlugins(root, folder);
+            else
+                CommunityInstalls.AttachModPlugins(root, folder, _settings.AllowCommunityMods, line => Log("Mods: " + line));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Log("Mods: plugin sync failed: " + ex.Message);
+        }
+    }
+
     void OnModEnabledChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressModEvents)
@@ -534,6 +731,8 @@ public partial class MainWindow
         try
         {
             ModsStore.SetEnabled(root, row.Id, wanted);
+            SyncModPlugins(root, row.FolderName, wanted);
+
             _suppressModEvents = true;
             row.Enabled = wanted;
             _suppressModEvents = false;
@@ -626,6 +825,8 @@ public partial class MainWindow
         }
 
         Item("mods_menu_open_folder", () => OpenModFolder(row));
+        if (CommunityRowInfo.HasInstalled(row.FolderName))
+            Item("mods_menu_capabilities", () => ShowModCapabilities(row));
         if (row.Package is { } pkg)
         {
             Item("mods_view_page", () => OpenPackagePage(pkg));
@@ -653,6 +854,25 @@ public partial class MainWindow
             var modsDir = ModsStore.ModsDirectory(ModsInstallRoot());
             if (SafePath.TryJoin(modsDir, row.FolderName, out var dir) && Directory.Exists(dir))
                 Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = false });
+        }
+        catch (Exception ex)
+        {
+            SetModsStatus(ex.Message);
+        }
+    }
+
+    void ShowModCapabilities(ModRowViewModel row)
+    {
+        var root = ModsInstallRoot();
+        try
+        {
+            if (!ModsRootUsable(root) ||
+                !SafePath.TryJoin(ModsStore.ModsDirectory(root), row.FolderName, out var dir) ||
+                !Directory.Exists(dir))
+                return;
+            var cap = ModCapabilities.Analyze(dir);
+            MessageBox.Show(this, CapabilityCardText(cap) + "\n\n" + cap.ToJson(), Loc.Get("mods_cap_title"),
+                MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex)
         {
@@ -762,7 +982,27 @@ public partial class MainWindow
         SetModsBusy(true);
         try
         {
-            await Task.Run(() => ModsStore.Uninstall(root, row.FolderName)).ConfigureAwait(true);
+            await Task.Run(() =>
+            {
+                try
+                {
+                    CommunityInstalls.DetachModPlugins(root, row.FolderName);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    Log("Mods: detach plugins failed: " + ex.Message);
+                }
+
+                ModsStore.Uninstall(root, row.FolderName);
+                try
+                {
+                    CommunityInstalls.RemoveInstallRecords(root, row.FolderName);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    Log("Mods: community record cleanup failed: " + ex.Message);
+                }
+            }).ConfigureAwait(true);
             SetModsStatus(Loc.Format("mods_uninstall_ok", row.Name));
             await LoadInstalledModsCoreAsync().ConfigureAwait(true);
             RefreshDediModPolicyUi();
@@ -799,9 +1039,12 @@ public partial class MainWindow
             CheckFileExists = true,
             Multiselect = false,
         };
-        if (dlg.ShowDialog(this) != true)
-            return;
+        if (dlg.ShowDialog(this) == true)
+            await InstallModZipsAsync(root, [dlg.FileName]).ConfigureAwait(true);
+    }
 
+    async Task InstallModZipsAsync(string root, IReadOnlyList<string> zips)
+    {
         var ans = MessageBox.Show(
             this,
             Loc.Get("mods_unverified_install_confirm"),
@@ -812,25 +1055,81 @@ public partial class MainWindow
         if (ans != MessageBoxResult.Yes)
             return;
 
+        var results = new List<string>();
+        foreach (var zip in zips)
+        {
+            var line = await InstallModZipAsync(root, zip).ConfigureAwait(true);
+            if (line.Length > 0)
+                results.Add(zips.Count > 1 ? Path.GetFileName(zip) + ": " + line : line);
+        }
+        SetModsStatus(string.Join(Environment.NewLine, results));
+    }
+
+    /// <summary>Installs one zip and returns the line to show for it; empty when the player backed out.</summary>
+    async Task<string> InstallModZipAsync(string root, string zip)
+    {
+        if (_modsBusy)
+            return Loc.Get("mods_drop_busy");
         SetModsBusy(true);
         SetModsStatus(Loc.Get("mods_installing"));
+        StagedMod? staged = null;
+        var promoted = false;
         try
         {
             var progress = new Progress<ContentInstallProgress>(p => SetModsStatus(FileInstallProgressText(p)));
-            await ModsInstaller().InstallFromZipAsync(root, dlg.FileName, folderName: null, progress)
+            staged = await Task.Run(() => ModsInstaller().StageFromZipAsync(root, zip, folderName: null, progress))
                 .ConfigureAwait(true);
-            SetModsStatus(Loc.Get("mods_install_ok"));
+            if (!SafePath.TryJoin(root, ModInstaller.StagedRelative + "/" + staged.Folder, out var stagedDir) ||
+                !Directory.Exists(stagedDir))
+                throw new InvalidOperationException("Staged mod folder is missing.");
+
+            if (CommunityInstalls.HasPluginWasm(stagedDir))
+            {
+                if (!_settings.AllowCommunityMods && !AskEnableCommunityMods())
+                    return Loc.Get("mods_community_off_install");
+
+                var community = CommunityInstalls.PrepareLocal(root, staged);
+                if (!ConfirmCommunityInstall(community))
+                    return string.Empty;
+                SetModsStatus(Loc.Get("mods_installing"));
+                CommunityInstalls.Promote(root, community, _curated, line => Log("Mods: " + line), local: true);
+                promoted = true;
+            }
+            else
+            {
+                var cap = ModCapabilities.Analyze(stagedDir);
+                if (!ConfirmLocalCapabilityCard(staged, cap))
+                    return string.Empty;
+                SetModsStatus(Loc.Get("mods_installing"));
+                ModInstaller.CommitStaged(root, staged);
+                promoted = true;
+            }
+
             await LoadInstalledModsCoreAsync().ConfigureAwait(true);
             RefreshDediModPolicyUi();
+            return Loc.Get("mods_install_ok");
         }
         catch (Exception ex)
         {
-            SetModsStatus(Loc.Format("mods_install_failed", ex.Message));
+            return Loc.Format("mods_install_failed", ex.Message);
         }
         finally
         {
+            if (!promoted && staged is not null)
+                ModInstaller.DiscardStaged(root, staged);
             SetModsBusy(false);
         }
+    }
+
+    bool ConfirmLocalCapabilityCard(StagedMod staged, ModCapabilities cap)
+    {
+        return ModPlanWindow.Ask(this, new ModPlanSpec
+        {
+            Kicker = Loc.Get("mods_source_file"),
+            Headline = Loc.Get("mods_cap_title"),
+            Body = CapabilityCardText(cap),
+            PrimaryText = Loc.Get("mods_install"),
+        });
     }
 
     static string FileInstallProgressText(ContentInstallProgress p) => p.Phase switch
@@ -851,6 +1150,8 @@ public partial class MainWindow
         if (_catalogLoad is { IsCompleted: false })
         {
             await _catalogLoad.ConfigureAwait(true);
+            if (reportErrors)
+                SyncBrowseEmptyStatus();
             return;
         }
 
@@ -867,6 +1168,7 @@ public partial class MainWindow
         _curated = null;
         _tsPackages = Array.Empty<ModPackage>();
         _catalogLoadedUtc = DateTime.MinValue;
+        CommunityRowInfo.SetVerified(Array.Empty<string>());
         _browseRows.Clear();
         _browseSelected = null;
         BindBrowseMods(null);
@@ -888,6 +1190,7 @@ public partial class MainWindow
             _catalogRoot = root;
             var curated = await CuratedCatalog.LoadAsync(root, refresh, ModsLifetime,
                 log: line => Log("Mods: " + line), gameCopyOptional: true).ConfigureAwait(true);
+            EngineMods.ReconcileRevoked(root, curated, DateTime.UtcNow.ToString("yyyy-MM-dd"), line => Log("Engine mods: " + line));
             IReadOnlyList<ModPackage> listing = Array.Empty<ModPackage>();
             try
             {
@@ -901,7 +1204,16 @@ public partial class MainWindow
             if (root != ModsInstallRoot())
                 return;
 
-            var packages = CuratedCatalog.ToPackages(curated, listing);
+            var build = GameBuilds.Detect(root);
+            var packages = CuratedCatalog.ToPackages(curated, listing, build);
+            var verifiedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pkg in packages)
+            {
+                if (pkg.Versions.Count > 0 && curated.FindVersion(pkg.FullName, pkg.Versions[0].VersionNumber) is not null)
+                    verifiedNames.Add(pkg.FullName);
+            }
+
+            CommunityRowInfo.SetVerified(verifiedNames);
             var listChanged = _curated?.Serial != curated.Serial;
             _curated = curated;
             _tsPackages = packages;
@@ -928,7 +1240,11 @@ public partial class MainWindow
             BindBrowseMods(selected);
             UpdateModsSectionLabels();
             if (reportErrors)
-                SetModsStatus(_browseRows.Count == 0 ? Loc.Get("mods_browse_empty") : string.Empty);
+                SetModsStatus(_browseRows.Count == 0
+                    ? (build == GameBuild.S30
+                        ? Loc.Format("mods_browse_empty_build", Loc.Get("game_build_s30"))
+                        : Loc.Get("mods_browse_empty"))
+                    : string.Empty);
         }
         catch (Exception) when (ModsLifetime.IsCancellationRequested)
         {
@@ -938,6 +1254,7 @@ public partial class MainWindow
         {
             var hadList = _curated is not null;
             _curated = null;
+            CommunityRowInfo.SetVerified(Array.Empty<string>());
             if (hadList && _modRows.Count > 0)
                 _ = LoadInstalledModsCoreAsync();
             _tsPackages = Array.Empty<ModPackage>();
@@ -1184,20 +1501,31 @@ public partial class MainWindow
             return null;
         }
 
+        var curatedNow = _curated;
+        var hasCommunity = plan.Any(s => !IsVerifiedStep(s, curatedNow));
+        if (hasCommunity && !_settings.AllowCommunityMods && !AskEnableCommunityMods())
+        {
+            SetModsStatus(Loc.Get("mods_community_off_install"));
+            return null;
+        }
+
         var download = plan.Sum(s => Math.Max(0, s.Version.FileSize));
         var need = ModSpace.Needed(download);
         var free = FreeBytes(root);
         if (askAlways || plan.Count > 1 || (free >= 0 && free < need))
         {
             var first = plan[^1];
+            var planBody = plan.Count > 1 && !askAlways
+                ? Loc.Format("mods_plan_deps", PlanRow(first).Name)
+                : Loc.Get("mods_plan_trust");
+            if (hasCommunity)
+                planBody += "\n\n" + Loc.Get("mods_allow_community_confirm");
             var ok = ModPlanWindow.Ask(this, new ModPlanSpec
             {
                 Headline = plan.Count == 1
                     ? Loc.Format("mods_plan_one", PlanRow(first).Name)
                     : Loc.Format("mods_plan_many", plan.Count),
-                Body = plan.Count > 1 && !askAlways
-                    ? Loc.Format("mods_plan_deps", PlanRow(first).Name)
-                    : Loc.Get("mods_plan_trust"),
+                Body = planBody,
                 Rows = plan.Select(PlanRow).ToList(),
                 PrimaryText = Loc.Format("mods_plan_primary", FormatBytes(download)),
                 DownloadBytes = download,
@@ -1278,6 +1606,7 @@ public partial class MainWindow
         {
             item.ErrorText = Loc.Format("mods_q_game_running", item.Name);
             item.State = ModQueueState.Failed;
+            SetSimpleError(item.ErrorText);
             item.Completion.TrySetResult(false);
             UpdateQueueUi();
             return;
@@ -1294,24 +1623,65 @@ public partial class MainWindow
         var progress = new Progress<ContentInstallProgress>(p => OnQueueProgress(item, p));
         try
         {
-            var pinned = item.Pinned ?? throw new InvalidOperationException(Loc.Get("mods_not_reviewed"));
-            if ((_curated ?? CuratedCatalog.LoadLastKnown(root))?.IsRevoked(item.Step.Package.FullName, pinned.Version) == true)
-                throw new InvalidOperationException(Loc.Get("mods_not_reviewed"));
-            var installed = await ModsInstaller().InstallAsync(root, item.Step.Package, item.Version, progress, cts.Token,
-                    pinned.Sha256, pinned.Size)
-                .ConfigureAwait(true);
-            if (SafePath.TryJoin(ModsStore.ModsDirectory(root), installed.FolderName, out var installedDir))
+            var curated = _curated ?? CuratedCatalog.LoadLastKnown(root);
+            var pinned = item.Pinned ?? curated?.FindVersion(item.Step.Package.FullName, item.Version);
+            if (pinned is not null)
             {
-                VerifiedInstalls.Record(root, installed.FolderName,
-                    item.Step.Package.FullName + "-" + pinned.Version, pinned.Sha256, installedDir);
+                if (curated?.IsRevoked(item.Step.Package.FullName, pinned.Version) == true)
+                    throw new InvalidOperationException(Loc.Get("mods_not_reviewed"));
+                var installed = await ModsInstaller().InstallAsync(root, item.Step.Package, item.Version, progress, cts.Token,
+                        pinned.Sha256, pinned.Size)
+                    .ConfigureAwait(true);
+                if (SafePath.TryJoin(ModsStore.ModsDirectory(root), installed.FolderName, out var installedDir))
+                {
+                    VerifiedInstalls.Record(root, installed.FolderName,
+                        item.Step.Package.FullName + "-" + pinned.Version, pinned.Sha256, installedDir);
+                }
+
+                try
+                {
+                    CommunityInstalls.RemoveInstallRecords(root, installed.FolderName);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    Log("Mods: community record cleanup failed: " + ex.Message);
+                }
+
+                item.DownloadedBytes = item.SizeBytes;
+                item.DoneText = Loc.Format(
+                    "mods_q_done",
+                    FormatBytes(item.SizeBytes),
+                    FormatEta(Math.Max(1, (DateTime.UtcNow - item.Started).TotalSeconds)));
+                item.State = ModQueueState.Done;
+                item.Completion.TrySetResult(true);
             }
-            item.DownloadedBytes = item.SizeBytes;
-            item.DoneText = Loc.Format(
-                "mods_q_done",
-                FormatBytes(item.SizeBytes),
-                FormatEta(Math.Max(1, (DateTime.UtcNow - item.Started).TotalSeconds)));
-            item.State = ModQueueState.Done;
-            item.Completion.TrySetResult(true);
+            else
+            {
+                if (!_settings.AllowCommunityMods)
+                    throw new InvalidOperationException(Loc.Get("mods_community_off_install"));
+                var staged = await CommunityInstalls.StageAsync(ModsInstaller(), root, item.Step.Package, item.Version,
+                        allowCommunityMods: true, curated, progress, cts.Token)
+                    .ConfigureAwait(true);
+                if (!ConfirmCommunityInstall(staged))
+                {
+                    CommunityInstalls.DiscardStaged(root, staged);
+                    item.State = ModQueueState.Cancelled;
+                    item.Completion.TrySetResult(false);
+                }
+                else
+                {
+                    item.Phase = 3;
+                    UpdateQueueUi();
+                    CommunityInstalls.Promote(root, staged, curated, line => Log("Mods: " + line));
+                    item.DownloadedBytes = item.SizeBytes;
+                    item.DoneText = Loc.Format(
+                        "mods_q_done",
+                        FormatBytes(item.SizeBytes),
+                        FormatEta(Math.Max(1, (DateTime.UtcNow - item.Started).TotalSeconds)));
+                    item.State = ModQueueState.Done;
+                    item.Completion.TrySetResult(true);
+                }
+            }
         }
         catch (Exception) when (cts.IsCancellationRequested)
         {
@@ -1323,6 +1693,7 @@ public partial class MainWindow
             Log("Mods: install of " + item.Pin + " failed: " + ex.Message);
             item.ErrorText = Loc.Format("mods_q_failed", ex.Message);
             item.State = ModQueueState.Failed;
+            SetSimpleError(item.Name + ": " + item.ErrorText);
             item.Completion.TrySetResult(false);
         }
         finally
@@ -1751,7 +2122,21 @@ public partial class MainWindow
                     MessageBoxImage.Warning);
                 return false;
             }
+
+            var curatedJoin = _curated ?? CuratedCatalog.LoadLastKnown(root);
+            if (plan.Any(s => !IsVerifiedStep(s, curatedJoin)) && !_settings.AllowCommunityMods)
+            {
+                MessageBox.Show(
+                    this,
+                    Loc.Get("mods_community_join_disabled"),
+                    Loc.Get("mods_join_missing_title"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return false;
+            }
         }
+
+        var planHasCommunity = plan.Any(s => !IsVerifiedStep(s, _curated ?? CuratedCatalog.LoadLastKnown(root)));
 
         var extras = new List<string>();
         if (allowed.Count > 0)
@@ -1793,7 +2178,9 @@ public partial class MainWindow
         {
             Kicker = Loc.Get("mods_join_kicker"),
             Headline = Loc.Format("mods_join_headline", server),
-            Body = plan.Count > 0 ? Loc.Get("mods_plan_trust") : Loc.Get("mods_join_session_body"),
+            Body = planHasCommunity
+                ? (plan.Count > 0 ? Loc.Get("mods_plan_trust") + "\n\n" : string.Empty) + Loc.Get("mods_allow_community_confirm")
+                : plan.Count > 0 ? Loc.Get("mods_plan_trust") : Loc.Get("mods_join_session_body"),
             Rows = rows,
             PrimaryText = plan.Count > 0
                 ? Loc.Format("mods_join_primary_dl", FormatBytes(download))
@@ -2387,4 +2774,61 @@ public partial class MainWindow
 
         return result;
     }
+}
+
+static class CommunityRowInfo
+{
+    static HashSet<string> s_verified = new(StringComparer.OrdinalIgnoreCase);
+    static Dictionary<string, string> s_installed = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void SetVerified(IEnumerable<string> names) =>
+        s_verified = new HashSet<string>(names ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsVerified(string? fullName) =>
+        !string.IsNullOrEmpty(fullName) && s_verified.Contains(fullName);
+
+    public static void SetInstalled(Dictionary<string, string>? rows) =>
+        s_installed = rows is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(rows, StringComparer.OrdinalIgnoreCase);
+
+    public static bool HasInstalled(string? folder) =>
+        !string.IsNullOrEmpty(folder) && s_installed.ContainsKey(folder);
+
+    public static bool TryInstalled(string? folder, out string text)
+    {
+        text = string.Empty;
+        return !string.IsNullOrEmpty(folder) && s_installed.TryGetValue(folder, out text!);
+    }
+}
+
+public sealed class CommunityBrowseBadgeConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
+        var verified = value is string fullName && CommunityRowInfo.IsVerified(fullName);
+        var wantVerified = string.Equals(parameter as string, "verified", StringComparison.OrdinalIgnoreCase);
+        return wantVerified == verified ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
+public sealed class CommunityInstalledTextConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        CommunityRowInfo.TryInstalled(value as string, out var text) ? text : string.Empty;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
+public sealed class CommunityInstalledVisibilityConverter : IValueConverter
+{
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+        CommunityRowInfo.HasInstalled(value as string) ? Visibility.Visible : Visibility.Collapsed;
+
+    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+        Binding.DoNothing;
 }

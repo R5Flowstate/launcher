@@ -144,6 +144,47 @@ public sealed class HostReadyGate : IDisposable
         return s.IndexOf(map.Trim(), at, StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    /// <summary>The map a tagged ready line names; false for the ODL-replay fallback, which names none.</summary>
+    public static bool TryParseReadyMap(string? line, out string map)
+    {
+        map = string.Empty;
+        if (string.IsNullOrEmpty(line))
+            return false;
+        var s = HostedConsoleTap.StripAnsi(line);
+        var at = s.IndexOf(ReadyTag, StringComparison.OrdinalIgnoreCase);
+        if (at < 0)
+            return false;
+        var words = s[(at + ReadyTag.Length)..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0 || !LocalRcon.IsSafeIdentifier(words[0].ToLowerInvariant()))
+            return false;
+        map = words[0];
+        return true;
+    }
+
+    /// <summary>
+    /// "[LOCAL-HOST] start|switch PLAYLIST on MAP ...": the client moved its own match,
+    /// from the lobby's Play button (start) or Manage Local (switch).
+    /// </summary>
+    public static bool TryParseLocalHostChange(string? line, out string playlist, out string map)
+    {
+        playlist = map = string.Empty;
+        if (string.IsNullOrEmpty(line))
+            return false;
+        const string tag = "[LOCAL-HOST] ";
+        var s = HostedConsoleTap.StripAnsi(line);
+        var at = s.IndexOf(tag, StringComparison.Ordinal);
+        if (at < 0 || s.Contains("could not start", StringComparison.Ordinal))
+            return false;
+        var words = s[(at + tag.Length)..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length < 4 || words[0] is not ("start" or "switch") || words[2] != "on"
+            || !LocalRcon.IsSafeIdentifier(words[1].ToLowerInvariant())
+            || !LocalRcon.IsSafeIdentifier(words[3].ToLowerInvariant()))
+            return false;
+        playlist = words[1];
+        map = words[3];
+        return true;
+    }
+
     /// <summary>
     /// Boot-fatal classes where the dedi stays alive but never hosts. Note
     /// "CHostState::FrameUpdate: Shutdown host game" is NOT here: it prints on

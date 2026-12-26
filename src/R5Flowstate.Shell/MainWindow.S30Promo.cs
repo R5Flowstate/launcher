@@ -132,7 +132,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             Log("Season 21 removal failed: " + ex.Message);
-            SetSimpleStatus(Loc.Get("status_removed_partial"));
+            SetSimpleError(Loc.Get("status_removed_partial"));
             return;
         }
 

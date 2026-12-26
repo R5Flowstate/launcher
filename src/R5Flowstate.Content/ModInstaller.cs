@@ -8,7 +8,16 @@ namespace R5Flowstate.Content;
 /// every entry goes through SafePath.TryJoin; the whole archive is refused on zip-slip,
 /// forbidden extension, entry cap, size cap, or compression-ratio ceiling.
 /// </summary>
-public sealed record StagedMod(string Id, string Folder, string Version);
+public sealed record StagedMod(string Id, string Folder, string Version)
+{
+    public string Sha256 { get; init; } = string.Empty;
+}
+
+public sealed class EngineModPackageException : InvalidOperationException
+{
+    public const string Code = "engine_mod_requires_launcher";
+    public EngineModPackageException() : base("this mod carries an engine mod; install it from the launcher") { }
+}
 
 public sealed class ModInstaller
 {
@@ -22,7 +31,7 @@ public sealed class ModInstaller
     static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         "", ".nut", ".gnut", ".rson", ".txt", ".vdf", ".cfg", ".json", ".md", ".csv", ".res", ".menu",
-        ".png", ".jpg", ".jpeg", ".webp", ".dds",
+        ".png", ".jpg", ".jpeg", ".webp", ".dds", ".bik",
         ".rpak", ".starpak", ".mbnk", ".mstr", ".mprj", ".raw_hdr",
         ".bsp", ".bsp_lump", ".ent", ".kv", ".vpk", ".nm", ".ain",
         ".ttf", ".otf",
@@ -34,13 +43,44 @@ public sealed class ModInstaller
         ".c", ".cpp", ".h", ".hpp", ".inc",
     };
 
-    /// <summary>Whether a mod archive may carry <paramref name="relative"/>. C/C++ source only under <c>plugins/&lt;id&gt;/src/</c>.</summary>
+    /// <summary>Whether a mod archive may carry <paramref name="relative"/>. C/C++ source only under <c>plugins/&lt;id&gt;/src/</c>; engine/ is only the launcher engine flow.</summary>
     public static bool IsShippableEntry(string relative)
     {
+        if (HasEngineSegment(relative))
+            return false;
         var ext = Path.GetExtension(relative);
         if (AllowedExtensions.Contains(ext))
             return true;
+        if (string.Equals(ext, ".wasm", StringComparison.OrdinalIgnoreCase) && IsPluginBinaryPath(relative))
+            return true;
         return PluginSourceExtensions.Contains(ext) && IsPluginSourcePath(relative);
+    }
+
+    public static bool HasEngineSegment(string relative)
+    {
+        foreach (var part in relative.Split('/', '\\'))
+        {
+            if (string.Equals(part, "engine", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    // Only the plugin artifact itself may be wasm; source dirs stay source only.
+    static bool IsPluginBinaryPath(string relative)
+    {
+        var parts = relative.Split('/');
+        for (var i = 0; i <= 1 && i + 2 < parts.Length; i++)
+        {
+            if (i + 3 != parts.Length)
+                continue;
+            if (string.Equals(parts[i], "plugins", StringComparison.Ordinal) &&
+                PluginStatement.IsId(parts[i + 1]) &&
+                string.Equals(parts[i + 2], "plugin.wasm", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     // The mod root or one wrapper folder above it.
@@ -156,73 +196,165 @@ public sealed class ModInstaller
         IProgress<ContentInstallProgress>? progress,
         CancellationToken cancel)
     {
-        var modsDir = ModsStore.ModsDirectory(installPath);
-        Directory.CreateDirectory(modsDir);
-        var stamp = NewStamp();
-        if (!SafePath.TryJoin(modsDir, ModsStore.StagingPrefix + stamp, out var staging))
-            throw new InvalidOperationException("Refusing staging directory path.");
-
+        var staged = await StageFromZipCoreAsync(installPath, zipPath, folderName, binding, progress, cancel)
+            .ConfigureAwait(false);
         try
         {
-            var prepared = Prepare(installPath, zipPath, folderName, binding, staging, progress, cancel);
-            var id = prepared.Id;
-            var destName = prepared.DestName;
-            var dest = prepared.Dest;
+            return CommitStaged(installPath, staged, progress, cancel);
+        }
+        catch
+        {
+            DiscardStaged(installPath, staged);
+            throw;
+        }
+    }
 
+    /// <summary>Extracts and validates a local zip into <c>.r5f/staged</c> without touching mods/.</summary>
+    public Task<StagedMod> StageFromZipAsync(
+        string installPath,
+        string zipPath,
+        string? folderName = null,
+        IProgress<ContentInstallProgress>? progress = null,
+        CancellationToken cancel = default) =>
+        StageFromZipCoreAsync(installPath, zipPath, folderName, binding: null, progress, cancel);
+
+    Task<StagedMod> StageFromZipCoreAsync(
+        string installPath,
+        string zipPath,
+        string? folderName,
+        CatalogBinding? binding,
+        IProgress<ContentInstallProgress>? progress,
+        CancellationToken cancel)
+    {
+        if (string.IsNullOrWhiteSpace(zipPath))
+            throw new ArgumentException("Zip path is required.", nameof(zipPath));
+        if (zipPath.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            zipPath = ChannelSource.LocalPath(zipPath);
+        if (!File.Exists(zipPath))
+            throw new FileNotFoundException("Mod zip not found.", zipPath);
+
+        var stagedRoot = EnsureStagedDirectory(installPath);
+        var stamp = NewStamp();
+        if (!SafePath.TryJoin(stagedRoot, StagedTempPrefix + stamp, out var temp))
+            throw new InvalidOperationException("Refusing staged path.");
+        var sha256 = ComputeFileSha256(zipPath);
+        try
+        {
+            var prepared = Prepare(installPath, zipPath, folderName, binding, temp, progress, cancel);
             cancel.ThrowIfCancellationRequested();
-            progress?.Report(new ContentInstallProgress
-            {
-                Phase = "commit",
-                Message = "Installing " + id,
-            });
-
-            // Swap by rename so a failure leaves either the old copy or the new one, never a
-            // half-deleted folder: a file the game holds open fails the first move, not a delete.
-            string? backup = null;
-            if (Directory.Exists(dest))
-            {
-                if (!SafePath.TryJoin(modsDir, ModsStore.BackupPrefix + stamp, out var backupPath))
-                    throw new InvalidOperationException("Refusing backup path.");
-                try
-                {
-                    Directory.Move(dest, backupPath);
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    throw new InvalidOperationException(
-                        "Could not replace '" + destName + "': a file in it is in use. Close the game and try again.", e);
-                }
-
-                backup = backupPath;
-            }
-
-            try
-            {
-                Directory.Move(staging, dest);
-            }
-            catch
-            {
-                if (backup is not null && !Directory.Exists(dest))
-                {
-                    try { Directory.Move(backup, dest); } catch { /* sweep reports it */ }
-                }
-
-                throw;
-            }
-
-            ModsStore.AddOrEnable(installPath, id);
-            if (backup is not null)
-                TryDeleteTree(backup);
-
-            var installed = ModsStore.Discover(installPath)
-                .FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
-            return installed ?? throw new InvalidOperationException(
-                "Mod installed but was not discovered: " + id);
+            if (!SafePath.TryJoin(stagedRoot, prepared.DestName, out var final))
+                throw new InvalidOperationException("Refusing staged path.");
+            if (Directory.Exists(final))
+                ModsStore.DeleteDirectoryNoReparse(final);
+            Directory.Move(temp, final);
+            return Task.FromResult(new StagedMod(prepared.Id, prepared.DestName, prepared.Version) { Sha256 = sha256 });
         }
         finally
         {
-            TryDeleteTree(staging);
+            TryDeleteTree(temp);
         }
+    }
+
+    /// <summary>Moves a staged folder into mods/, swapping any existing copy of the same folder.</summary>
+    public static InstalledMod CommitStaged(
+        string installPath,
+        StagedMod staged,
+        IProgress<ContentInstallProgress>? progress = null,
+        CancellationToken cancel = default)
+    {
+        ArgumentNullException.ThrowIfNull(staged);
+        cancel.ThrowIfCancellationRequested();
+        var modsDir = ModsStore.ModsDirectory(installPath);
+        Directory.CreateDirectory(modsDir);
+        if (!SafePath.TryJoin(installPath, StagedRelative + "/" + staged.Folder, out var stagedDir) ||
+            !Directory.Exists(stagedDir) || ModsStore.IsReparsePoint(stagedDir))
+            throw new InvalidOperationException("Staged mod folder is missing.");
+        if (!SafePath.TryJoin(modsDir, staged.Folder, out var dest))
+            throw new InvalidOperationException("Refusing destination path.");
+
+        progress?.Report(new ContentInstallProgress
+        {
+            Phase = "commit",
+            Message = "Installing " + staged.Id,
+        });
+        var stamp = NewStamp();
+        string? backup = null;
+        if (Directory.Exists(dest))
+        {
+            if (!SafePath.TryJoin(modsDir, ModsStore.BackupPrefix + stamp, out var backupPath))
+                throw new InvalidOperationException("Refusing backup path.");
+            try
+            {
+                Directory.Move(dest, backupPath);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException(
+                    "Could not replace '" + staged.Folder + "': a file in it is in use. Close the game and try again.", e);
+            }
+
+            backup = backupPath;
+        }
+
+        try
+        {
+            Directory.Move(stagedDir, dest);
+        }
+        catch
+        {
+            if (backup is not null && !Directory.Exists(dest))
+            {
+                try { Directory.Move(backup, dest); } catch { /* sweep reports it */ }
+            }
+
+            throw;
+        }
+
+        try
+        {
+            ModsStore.AddOrEnable(installPath, staged.Id);
+            var installed = ModsStore.Discover(installPath)
+                .FirstOrDefault(m => string.Equals(m.Id, staged.Id, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException("Mod installed but was not discovered: " + staged.Id);
+            if (backup is not null)
+                TryDeleteTree(backup);
+            return installed;
+        }
+        catch
+        {
+            if (Directory.Exists(dest) && !ModsStore.IsReparsePoint(dest))
+            {
+                try { ModsStore.DeleteDirectoryNoReparse(dest); } catch { /* best effort */ }
+            }
+
+            if (backup is not null && !Directory.Exists(dest))
+            {
+                try { Directory.Move(backup, dest); } catch { /* best effort */ }
+            }
+
+            throw;
+        }
+    }
+
+    // mod.vdf's GameBuilds block declares the seasons a mod targets; declaring none means S21,
+    // the same rule the reviewed list uses. A mod built for the other season breaks the game.
+    static void RequireBuildSupport(string? installPath, string vdfText)
+    {
+        if (string.IsNullOrWhiteSpace(installPath))
+            return;
+        var build = GameBuilds.Detect(installPath);
+        var want = build == GameBuild.S30 ? "s30" : "s21";
+        var declared = ModReview.GameBuildsOf(vdfText);
+        if (declared.Any(b => string.Equals(b, want, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        static string Label(string b) =>
+            string.Equals(b, "s30", StringComparison.OrdinalIgnoreCase) ? "Season 30" : "Season 21";
+        var mine = build == GameBuild.S30 ? "R5F 2.1 (Season 30)" : "Season 21";
+        var theirs = string.Join(" and ", declared.Select(Label));
+        throw new InvalidOperationException(
+            "This mod is for " + theirs + " only; the install folder is " + mine +
+            ". Install it into a " + theirs + " folder.");
     }
 
     public const string StagedRelative = ".r5f/staged";
@@ -276,6 +408,7 @@ public sealed class ModInstaller
             });
             await _thunderstore.DownloadAsync(version.DownloadUrl, zipPath, progress, cancel, expectedSha256, expectedSize)
                 .ConfigureAwait(false);
+            var zipSha256 = ComputeFileSha256(zipPath);
             var prepared = Prepare(installPath, zipPath, folder, binding, temp, progress, cancel);
             if (!string.Equals(prepared.DestName, folder, StringComparison.Ordinal))
                 throw new InvalidOperationException("Staged folder name drifted from the package name.");
@@ -284,7 +417,7 @@ public sealed class ModInstaller
             if (Directory.Exists(final))
                 ModsStore.DeleteDirectoryNoReparse(final);
             Directory.Move(temp, final);
-            return new StagedMod(prepared.Id, folder, version.VersionNumber);
+            return new StagedMod(prepared.Id, folder, version.VersionNumber) { Sha256 = zipSha256 };
         }
         finally
         {
@@ -330,7 +463,16 @@ public sealed class ModInstaller
         return stagedRoot;
     }
 
-    sealed record Prepared(string Id, string DestName, string Dest);
+    /// <summary>Drops a staged folder that was not installed.</summary>
+    public static void DiscardStaged(string installPath, StagedMod staged)
+    {
+        if (staged is null || string.IsNullOrEmpty(staged.Folder))
+            return;
+        if (SafePath.TryJoin(installPath, StagedRelative + "/" + staged.Folder, out var dir))
+            TryDeleteTree(dir);
+    }
+
+    sealed record Prepared(string Id, string DestName, string Dest, string Version);
 
     Prepared Prepare(
         string installPath,
@@ -385,6 +527,8 @@ public sealed class ModInstaller
                 " is missing a valid id (got '" + shown + "').");
         }
 
+        RequireBuildSupport(installPath, vdfText);
+
         if (binding is not null)
             VerifyCatalogBinding(staging, id, binding);
 
@@ -399,6 +543,14 @@ public sealed class ModInstaller
         var destParent = Path.GetDirectoryName(dest);
         if (!string.Equals(destParent, Path.GetFullPath(modsDir), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Mod folder must be a direct child of mods/.");
+
+        var version = doc.Get("version") ?? string.Empty;
+        if (SafePath.TryJoin(staging, ModsStore.ManifestFileName, out var manifestPath) && File.Exists(manifestPath))
+        {
+            var manifest = ModsStore.ReadManifest(manifestPath);
+            if (!string.IsNullOrWhiteSpace(manifest?.VersionNumber))
+                version = manifest.VersionNumber!;
+        }
 
         // The engine keys mods by id with '.' folded to '_'; two folders sharing that key
         // disable each other, and replacing another author's folder would be a takeover.
@@ -427,7 +579,7 @@ public sealed class ModInstaller
             }
         }
 
-        return new Prepared(id, destName, dest);
+        return new Prepared(id, destName, dest, version);
     }
 
     /// <summary>
@@ -635,6 +787,8 @@ public sealed class ModInstaller
                     "Archive entry escapes staging (zip-slip): " + entry.FullName);
             }
 
+            if (HasEngineSegment(relative))
+                throw new EngineModPackageException();
             if (!IsShippableEntry(relative))
             {
                 throw new InvalidOperationException(
@@ -865,6 +1019,12 @@ public sealed class ModInstaller
         if ((mode & 0xF000) == unixSIfLnk)
             return true;
         return false;
+    }
+
+    static string ComputeFileSha256(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fs)).ToLowerInvariant();
     }
 
     static string NewStamp() =>

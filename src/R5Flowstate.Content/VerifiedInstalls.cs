@@ -221,6 +221,12 @@ public static class VerifiedInstalls
         File.Move(tmp, path, overwrite: true);
     }
 
+    internal static string? TreeOfDirectory(string dir)
+    {
+        var files = Walk(dir);
+        return files is null ? null : TreeOf(files);
+    }
+
     /// <summary>
     /// Needs a current signed list: without one nothing is reported verified. Hashes the folder
     /// only when its stamp moved.

@@ -15,7 +15,10 @@ public sealed record CuratedVersion(
     string DownloadUrl,
     DateTimeOffset ApprovedAt,
     bool Restart,
-    IReadOnlyList<string> Deps);
+    IReadOnlyList<string> Deps)
+{
+    public bool Engine { get; init; }
+}
 
 public sealed record CuratedPackage(
     string FullName,
@@ -45,8 +48,9 @@ public sealed record CuratedPlugin(
     IReadOnlyList<string> ApprovedBy,
     string ArtifactUrl)
 {
+    public IReadOnlyList<EngineProductHash> EngineProducts { get; init; } = Array.Empty<EngineProductHash>();
     public bool ClientInstallable =>
-        Realm is "client" or "both" && (Tier != "native" || FirstParty);
+        Realm is "client" or "both" && (Tier == "wasm" || (Tier == "native" && FirstParty));
 }
 
 public sealed record CuratedPluginRevoked(string Id, string Version, string Reason);
@@ -205,21 +209,29 @@ public static class CuratedCatalog
     }
 
     /// <summary>
-    /// Installable packages built from the curated list alone. <paramref name="listing"/> only adds
-    /// display fields (icon, downloads, categories); a package it carries that the list does not is
-    /// dropped. Dependency pins are minimums: each resolves to the newest curated version at or above it.
+    /// Installable packages built from the curated list plus, when <paramref name="listing"/> is given,
+    /// Thunderstore packages outside the list (the Community lane). A package's versions come only from
+    /// its own source; listing data never replaces a curated pin. Uploads do not declare a season, so a
+    /// listing package carries its season in the newest version's description: S30 lists a community
+    /// package only with [S30]; S21 hides a package tagged [S30] and not [S21]. Dependencies follow the
+    /// same visibility rule.
     /// </summary>
-    public static IReadOnlyList<ModPackage> ToPackages(CuratedList curated, IReadOnlyList<ModPackage>? listing = null)
+    public static IReadOnlyList<ModPackage> ToPackages(CuratedList curated, IReadOnlyList<ModPackage>? listing = null,
+        GameBuild build = GameBuild.S21)
     {
         var live = new Dictionary<string, ModPackage>(StringComparer.OrdinalIgnoreCase);
+        var liveList = new List<ModPackage>();
         foreach (var p in listing ?? Array.Empty<ModPackage>())
         {
+            if (p is null)
+                continue;
             var full = string.IsNullOrEmpty(p.FullName) ? p.Owner + "-" + p.Name : p.FullName;
-            if (!string.IsNullOrEmpty(full))
-                live.TryAdd(full, p);
+            if (!string.IsNullOrEmpty(full) && live.TryAdd(full, p))
+                liveList.Add(p);
         }
 
         var result = new List<ModPackage>(curated.Packages.Count);
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pkg in curated.Packages)
         {
             live.TryGetValue(pkg.FullName, out var l);
@@ -252,9 +264,123 @@ public static class CuratedCatalog
                 Categories = l?.Categories ?? Array.Empty<string>(),
                 Versions = versions,
             });
+            known.Add(pkg.FullName);
+        }
+
+        if (listing is null)
+            return result;
+
+        var added = 0;
+        foreach (var p in liveList)
+        {
+            if (added >= MaxPackages)
+                break;
+            if (!ListedForBuild(p, build))
+                continue;
+            var full = string.IsNullOrEmpty(p.FullName) ? p.Owner + "-" + p.Name : p.FullName;
+            if (!IsFullName(full) || !known.Add(full))
+                continue;
+            var dash = full.IndexOf('-');
+            var owner = full[..dash];
+            var name = full[(dash + 1)..];
+            var versions = new List<ModPackageVersion>();
+            foreach (var v in p.Versions ?? Array.Empty<ModPackageVersion>())
+            {
+                if (versions.Count >= MaxVersions)
+                    break;
+                if (v is null || !IsVersion(v.VersionNumber))
+                    continue;
+                var deps = new List<string>();
+                foreach (var d in v.Dependencies ?? Array.Empty<string>())
+                {
+                    if (deps.Count >= MaxDeps)
+                        break;
+                    if (IsDependencyPin(d) && DependencyListedForBuild(curated, live, d, build))
+                        deps.Add(d);
+                }
+
+                versions.Add(new ModPackageVersion
+                {
+                    VersionNumber = v.VersionNumber,
+                    DownloadUrl = CanonicalDownloadUrl(owner, name, v.VersionNumber),
+                    FileSize = Math.Max(0, v.FileSize),
+                    Dependencies = deps,
+                    Description = Text(v.Description, 1024),
+                    Downloads = Math.Max(0, v.Downloads),
+                    Uploaded = v.Uploaded,
+                    Icon = string.IsNullOrEmpty(v.Icon) || v.Icon.Length > 2048 ? string.Empty : v.Icon,
+                });
+            }
+
+            if (versions.Count == 0)
+                continue;
+            var categories = new List<string>();
+            foreach (var cat in p.Categories ?? Array.Empty<string>())
+            {
+                if (categories.Count >= 12)
+                    break;
+                if (!string.IsNullOrWhiteSpace(cat) && cat.Length <= 48)
+                    categories.Add(cat);
+            }
+
+            result.Add(new ModPackage
+            {
+                FullName = full,
+                Owner = owner,
+                Name = name,
+                Description = Text(p.Description, 1024),
+                IconUrl = string.IsNullOrEmpty(p.IconUrl) || p.IconUrl.Length > 2048 ? string.Empty : p.IconUrl,
+                PackageUrl = string.IsNullOrEmpty(p.PackageUrl) || p.PackageUrl.Length > 2048 ? string.Empty : p.PackageUrl,
+                RatingScore = p.RatingScore,
+                IsPinned = false,
+                Updated = p.Updated != default ? p.Updated : versions[0].Uploaded,
+                Categories = categories,
+                Versions = versions,
+            });
+            added++;
         }
 
         return result;
+    }
+
+    static ModPackageVersion? NewestVersion(ModPackage p)
+    {
+        ModPackageVersion? best = null;
+        foreach (var v in p.Versions ?? Array.Empty<ModPackageVersion>())
+        {
+            if (v is null)
+                continue;
+            if (best is null || ModVersion.Compare(v.VersionNumber, best.VersionNumber) > 0)
+                best = v;
+        }
+
+        return best;
+    }
+
+    static bool HasSeasonTag(ModPackageVersion? version, string tag) =>
+        version is not null && version.Description is { Length: > 0 } text &&
+        text.Contains(tag, StringComparison.OrdinalIgnoreCase);
+
+    static bool ListedForBuild(ModPackage package, GameBuild build)
+    {
+        var newest = NewestVersion(package);
+        var s30 = HasSeasonTag(newest, "[S30]");
+        if (build == GameBuild.S30)
+            return s30;
+        var s21 = HasSeasonTag(newest, "[S21]");
+        return !(s30 && !s21);
+    }
+
+    static bool DependencyListedForBuild(CuratedList curated, Dictionary<string, ModPackage> live, string pin, GameBuild build)
+    {
+        if (!ModInstallPlanner.TrySplitPin(pin, out var full, out var version) || version is null)
+            return false;
+        if (curated.Find(full) is not null)
+            return true;
+        if (live.TryGetValue(full, out var package))
+            return ListedForBuild(package, build);
+        // S21 kept dependency pins it could not see in the listing; S30 requires the rule to pass.
+        return build != GameBuild.S30;
     }
 
     static string ResolveDependency(CuratedList curated, string pin)
@@ -487,7 +613,10 @@ public static class CuratedCatalog
         }
 
         plugin = new CuratedPlugin(info.Id, info.Version, info.Tier, info.Realm, info.FirstParty, info.Api, info.Caps,
-            info.ArtifactSha256, info.ArtifactSize, info.SourceSha256, info.Builders, info.ApprovedBy, url);
+            info.ArtifactSha256, info.ArtifactSize, info.SourceSha256, info.Builders, info.ApprovedBy, url)
+        {
+            EngineProducts = info.EngineProducts,
+        };
         return true;
     }
 
@@ -557,8 +686,9 @@ public static class CuratedCatalog
                 deps.Add(dep!);
             }
 
+            var engine = v.TryGetProperty("engine", out var engEl) && engEl.ValueKind == JsonValueKind.True;
             versions.Add(new CuratedVersion(number!, sha, size, url!, ParseTime(v.GetProperty("approved_at")),
-                v.GetProperty("restart").GetBoolean(), deps));
+                v.GetProperty("restart").GetBoolean(), deps) { Engine = engine });
         }
 
         versions.Sort((a, b) => ModVersion.Compare(b.Version, a.Version));

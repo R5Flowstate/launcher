@@ -6,6 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace R5Flowstate.Content;
 
+public sealed record EngineProductHash(string Product, string Sha256, long Size);
+
 public sealed record PluginInfo(
     string Id,
     string Version,
@@ -18,7 +20,10 @@ public sealed record PluginInfo(
     long ArtifactSize,
     string SourceSha256,
     IReadOnlyList<string> Builders,
-    IReadOnlyList<string> ApprovedBy);
+    IReadOnlyList<string> ApprovedBy)
+{
+    public IReadOnlyList<EngineProductHash> EngineProducts { get; init; } = Array.Empty<EngineProductHash>();
+}
 
 public readonly record struct PluginCheck(bool Ok, string Code, PluginInfo? Plugin);
 
@@ -28,10 +33,10 @@ public readonly record struct PluginCheck(bool Ok, string Code, PluginInfo? Plug
 public static class PluginStatement
 {
     public const int MaxBytes = 4096;
-    public const int ApiVersion = 1;
+    public const int ApiVersion = 2;
     public const long WasmMaxBytes = 8 * 1024 * 1024;
     public const long NativeMaxBytes = 16 * 1024 * 1024;
-    public const int MaxCaps = 8;
+    public const int MaxCaps = 12;
     public const int MaxSigBytes = 1024;
 
     // Content objects are fetched from this host (channel and dedi packages).
@@ -40,6 +45,7 @@ public static class PluginStatement
     public static readonly string[] CapNames =
     {
         "log", "convars", "script", "events", "usercmd", "entities", "net", "storage",
+        "files", "timers", "http",
     };
 
     static readonly string[] s_order =
@@ -83,7 +89,8 @@ public static class PluginStatement
         long artifactSize,
         string sourceSha256,
         IReadOnlyList<string> builders,
-        IReadOnlyList<string> approvedBy)
+        IReadOnlyList<string> approvedBy,
+        IReadOnlyList<string>? engineProducts = null)
     {
         var sb = new StringBuilder(512);
         sb.Append("{\"v\":").Append(v.ToString(CultureInfo.InvariantCulture));
@@ -108,6 +115,11 @@ public static class PluginStatement
         AppendArray(sb, builders);
         sb.Append(",\"approved_by\":");
         AppendArray(sb, approvedBy);
+        if (engineProducts is { Count: > 0 })
+        {
+            sb.Append(",\"engine\":");
+            AppendArray(sb, engineProducts);
+        }
         sb.Append('}');
         return Encoding.ASCII.GetBytes(sb.ToString());
     }
@@ -175,7 +187,7 @@ public static class PluginStatement
     }
 
     public static bool ClientInstallable(PluginInfo plugin) =>
-        plugin.Realm is "client" or "both" && (plugin.Tier != "native" || plugin.FirstParty);
+        plugin.Realm is "client" or "both" && (plugin.Tier == "wasm" || (plugin.Tier == "native" && plugin.FirstParty));
 
     static bool TryParse(byte[] statement, out PluginInfo? info, out string code)
     {
@@ -205,14 +217,26 @@ public static class PluginStatement
             if (root.ValueKind != JsonValueKind.Object)
                 return false;
             var seen = 0;
+            var hasEngine = false;
             foreach (var prop in root.EnumerateObject())
             {
-                if (seen >= s_order.Length || !string.Equals(prop.Name, s_order[seen], StringComparison.Ordinal))
-                    return false;
-                seen++;
+                if (seen < s_order.Length)
+                {
+                    if (!string.Equals(prop.Name, s_order[seen], StringComparison.Ordinal))
+                        return false;
+                    seen++;
+                    continue;
+                }
+                if (seen == s_order.Length && !hasEngine && string.Equals(prop.Name, "engine", StringComparison.Ordinal))
+                {
+                    hasEngine = true;
+                    seen++;
+                    continue;
+                }
+                return false;
             }
 
-            if (seen != s_order.Length)
+            if (seen < s_order.Length)
                 return false;
             if (!root.GetProperty("v").TryGetInt32(out var v))
                 return false;
@@ -225,7 +249,7 @@ public static class PluginStatement
             var firstParty = root.GetProperty("first_party").GetBoolean();
             if (!root.GetProperty("api").TryGetInt32(out var api))
                 return false;
-            if (!TryStrings(root.GetProperty("caps"), 9, out var caps))
+            if (!TryStrings(root.GetProperty("caps"), MaxCaps, out var caps))
                 return false;
             var artifactSha = root.GetProperty("artifact_sha256").GetString();
             if (!root.GetProperty("artifact_size").TryGetInt64(out var artifactSize))
@@ -239,22 +263,55 @@ public static class PluginStatement
             if (id is null || version is null || tier is null || realm is null || artifactSha is null || sourceSha is null)
                 return false;
 
+            var engineText = new List<string>();
+            var engineProducts = new List<EngineProductHash>();
+            if (hasEngine)
+            {
+                if (!TryStrings(root.GetProperty("engine"), 2, out engineText) || engineText.Count == 0)
+                    return false;
+                foreach (var text in engineText)
+                {
+                    var parts = text.Split(':');
+                    if (parts.Length != 3 || parts[0] is not ("client" or "server"))
+                        return false;
+                    if (!s_sha.IsMatch(parts[1]) || !long.TryParse(parts[2], NumberStyles.None,
+                            CultureInfo.InvariantCulture, out var psize) || psize < 1 || psize > 64L * 1024 * 1024)
+                        return false;
+                    if (engineProducts.Any(e => e.Product == parts[0]))
+                        return false;
+                    if (!string.Equals(text, CanonicalEngineEntry(parts[0], parts[1], psize), StringComparison.Ordinal))
+                        return false;
+                    engineProducts.Add(new EngineProductHash(parts[0], parts[1], psize));
+                }
+            }
+
             var canonical = Format(v, id, version, tier, realm, firstParty, api, caps, artifactSha, artifactSize,
-                sourceSha, builders, approved);
+                sourceSha, builders, approved, engineText.Count > 0 ? engineText : null);
             if (!canonical.AsSpan().SequenceEqual(statement))
                 return false;
 
             if (v != 1 || !IsId(id) || !IsVersion(version))
                 return false;
-            if (tier is not ("wasm" or "native") || realm is not ("client" or "server" or "both"))
+            if (tier is not ("wasm" or "native" or "engine") || realm is not ("client" or "server" or "both"))
+                return false;
+            if (tier == "engine")
+            {
+                if (!hasEngine || engineText.Count == 0 || caps.Count != 0 || api != 1)
+                    return false;
+            }
+            else if (hasEngine)
                 return false;
             if (api < 1 || api > ApiVersion)
                 return false;
             if (!CapsOk(caps))
                 return false;
+            if (caps.Contains("http", StringComparer.Ordinal))
+                return false;
+            if ((caps.Contains("files", StringComparer.Ordinal) || caps.Contains("timers", StringComparer.Ordinal)) && api < 2)
+                return false;
             if (!s_sha.IsMatch(artifactSha) || !s_sha.IsMatch(sourceSha))
                 return false;
-            var max = tier == "native" ? NativeMaxBytes : WasmMaxBytes;
+            var max = tier == "native" || tier == "engine" ? NativeMaxBytes : WasmMaxBytes;
             if (artifactSize < 1 || artifactSize > max)
                 return false;
             if (builders.Count != 2 || !DistinctNames(builders))
@@ -265,11 +322,14 @@ public static class PluginStatement
                 return false;
 
             info = new PluginInfo(id, version, tier, realm, firstParty, api, caps, artifactSha, artifactSize,
-                sourceSha, builders, approved);
+                sourceSha, builders, approved) { EngineProducts = engineProducts };
             code = "ok";
             return true;
         }
     }
+
+    public static string CanonicalEngineEntry(string product, string sha256, long size) =>
+        product + ":" + sha256 + ":" + size.ToString(CultureInfo.InvariantCulture);
 
     static bool CapsOk(IReadOnlyList<string> caps)
     {

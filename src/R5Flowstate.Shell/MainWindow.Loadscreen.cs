@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media.Animation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -141,6 +142,15 @@ public partial class MainWindow
             TxtHeroStem.Text = _selectedMode?.SelectedMap?.Stem ?? string.Empty;
         if (TxtHeroSubtitle is not null)
             TxtHeroSubtitle.Text = _selectedMode?.Blurb ?? string.Empty;
+        if (TxtBasicTitle is not null)
+            TxtBasicTitle.Text = _selectedMode?.Title ?? Loc.Get("pick_a_map");
+        if (TxtBasicMap is not null)
+        {
+            TxtBasicMap.Text = TxtHeroMap?.Text ?? string.Empty;
+            TxtBasicMap.Visibility = TxtBasicMap.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (TxtBasicBlurb is not null)
+            TxtBasicBlurb.Text = _selectedMode?.Blurb ?? string.Empty;
         if (heroBefore != TxtHeroTitle?.Text + "|" + TxtHeroMap?.Text)
             AnimateHeroText();
     }
@@ -149,8 +159,8 @@ public partial class MainWindow
     private readonly ConcurrentDictionary<string, BitmapSource> _thumbCache =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<string> _thumbLru = new();
-    // One playlist plus a leftover mode. 196px BGRA is ~90 KB each.
-    private const int ThumbCacheCap = 24;
+    // Free Roam with a full set of map mods. 196px BGRA is ~90 KB each.
+    private const int ThumbCacheCap = 64;
     private CancellationTokenSource? _thumbCts;
     private ModeCardViewModel? _tileMode;
     private string? _tileRoot;
@@ -194,6 +204,7 @@ public partial class MainWindow
             return;
 
         var opening = PanelMapPicker.Visibility != Visibility.Visible;
+        ClearMapSearch();
         PanelMapPicker.Visibility = opening ? Visibility.Visible : Visibility.Collapsed;
         if (opening)
             EnsureMapTiles();
@@ -228,19 +239,27 @@ public partial class MainWindow
         SelectMapTile(_mapTiles[((at < 0 ? 0 : at) + step + count) % count]);
     }
 
+    /// <summary>Every change of the selected mode's map goes through here, so the title and the cards agree.</summary>
+    private void ShowMapPick(MapOption option)
+    {
+        if (_selectedMode is null)
+            return;
+        _selectedMode.SelectedMap = option;
+        SyncTileSelection();
+        RefreshMapStrip();
+        RefreshHeroChrome();
+    }
+
     private void SelectMapTile(MapTileViewModel tile)
     {
         if (_selectedMode is null)
             return;
 
-        _selectedMode.SelectedMap = tile.Option;
-        foreach (var t in _mapTiles)
-            t.IsSelected = ReferenceEquals(t, tile);
-
+        ShowMapPick(tile.Option);
         if (PanelMapPicker is not null)
             PanelMapPicker.Visibility = Visibility.Collapsed;
-        RefreshMapStrip();
-        RefreshHeroChrome();
+        if (PanelBasicPicker is not null)
+            PanelBasicPicker.Visibility = Visibility.Collapsed;
 
         _mapCommitTile = tile;
         if (_mapCommitTimer is null)
@@ -341,11 +360,37 @@ public partial class MainWindow
             });
         }
 
-        ListMapTiles.ItemsSource = null;
-        ListMapTiles.ItemsSource = _mapTiles;
+        ClearMapSearch();
+        _mapView = new ListCollectionView(_mapTiles) { Filter = MapTileMatches };
+        if (_mapTiles.Exists(t => t.Option.IsMod))
+            _mapView.GroupDescriptions!.Add(new PropertyGroupDescription(nameof(MapTileViewModel.GroupTitle)));
+        ListMapTiles.ItemsSource = _mapView;
+        if (ListBasicMapTiles is not null)
+            ListBasicMapTiles.ItemsSource = _mapView;
 
         RefreshMapStrip();
         StartMissingThumbs();
+    }
+
+    private ListCollectionView? _mapView;
+    private string _mapQuery = string.Empty;
+
+    private bool MapTileMatches(object item) =>
+        item is MapTileViewModel tile && tile.MatchesQuery(_mapQuery);
+
+    private void OnMapSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        var text = (sender as TextBox)?.Text ?? string.Empty;
+        if (string.Equals(text, _mapQuery, StringComparison.Ordinal))
+            return;
+        _mapQuery = text;
+        _mapView?.Refresh();
+    }
+
+    private void ClearMapSearch()
+    {
+        TxtMapSearch?.Clear();
+        TxtBasicMapSearch?.Clear();
     }
 
     /// <summary>
@@ -492,7 +537,9 @@ public partial class MainWindow
     private void StartMissingThumbs()
     {
         // Only art someone can see: the strip until the full picker opens.
-        var wanted = PanelMapPicker?.Visibility == Visibility.Visible ? _mapTiles : _stripTiles;
+        var pickerOpen = PanelMapPicker?.Visibility == Visibility.Visible
+                         || PanelBasicPicker?.Visibility == Visibility.Visible;
+        var wanted = pickerOpen ? _mapTiles : _stripTiles;
         if (!wanted.Exists(t => t.Art is null))
             return;
 
@@ -629,11 +676,11 @@ public partial class MainWindow
 
     private void RefreshLoadscreenChrome()
     {
-        if (BtnReloadLoadscreen is null)
-            return;
-        BtnReloadLoadscreen.Visibility = IsLobbyStem(_selectedMode?.SelectedMapStem)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var lobby = IsLobbyStem(_selectedMode?.SelectedMapStem);
+        if (BtnReloadLoadscreen is not null)
+            BtnReloadLoadscreen.Visibility = lobby ? Visibility.Visible : Visibility.Collapsed;
+        if (BtnBasicReloadLoadscreen is not null)
+            BtnBasicReloadLoadscreen.Visibility = lobby ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Show one named art pak, bypassing the random pick.</summary>

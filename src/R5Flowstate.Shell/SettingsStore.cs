@@ -6,10 +6,22 @@ using R5Flowstate.Spawn;
 
 namespace R5Flowstate.Shell;
 
+/// <summary>Launcher chrome tier: Basic is Play, Mods and Servers; Simple is the full player shell; Advanced is the dev console.</summary>
+public enum LauncherLayout
+{
+    Basic = 0,
+    Simple = 1,
+    Advanced = 2,
+}
+
 /// <summary>HKCU Software\R5Flowstate — single surface; no separate settings dialog.</summary>
 public static class SettingsStore
 {
-    public const string RegistryPath = @"Software\R5Flowstate";
+    /// <summary>R5F_SETTINGS_KEY=name gives a test run its own settings, apart from the player's.</summary>
+    public static readonly string RegistryPath = ProductConstants.RegistryKeyPath +
+        (Environment.GetEnvironmentVariable("R5F_SETTINGS_KEY") is { Length: > 0 } test && test.All(char.IsAsciiLetterOrDigit)
+            ? "-" + test
+            : string.Empty);
 
     /// <summary>Env override, checked before anything else. Dev machines set this
     /// instead of carrying a local path in source.</summary>
@@ -93,7 +105,7 @@ public static class SettingsStore
             DediPasswordEnabled = false,
             FilterMapsByPlaylist = false,
             JoinWithoutDev = true,
-            SimpleMode = true,
+            ShellMode = LauncherLayout.Basic,
             LastModePlaylist = string.Empty,
             EulaVersionAccepted = 0,
             ChannelUrl = string.Empty,
@@ -103,6 +115,7 @@ public static class SettingsStore
             ClientWidth = ResolutionCatalog.DefaultWidth,
             ClientHeight = ResolutionCatalog.DefaultHeight,
             ClientWindowMode = ResolutionCatalog.DefaultWindowMode,
+            AllowCommunityMods = false,
         };
 
         try
@@ -156,7 +169,12 @@ public static class SettingsStore
             s.Cheats = ReadBool(key, "Cheats", defaultValue: true);
             s.FilterMapsByPlaylist = ReadBool(key, "FilterMapsByPlaylist", defaultValue: false);
             s.JoinWithoutDev = ReadBool(key, "JoinWithoutDev", defaultValue: true);
-            s.SimpleMode = ReadBool(key, "SimpleMode", defaultValue: true);
+            // Written before ShellMode existed carry only the SimpleMode bit; a Simple
+            // player moves to Basic, the developer console stays Advanced.
+            var legacySimple = ReadBool(key, "SimpleMode", defaultValue: true);
+            s.ShellMode = legacySimple ? LauncherLayout.Basic : LauncherLayout.Advanced;
+            if (key.GetValue("ShellMode") is int shell && shell is >= 0 and <= 2)
+                s.ShellMode = (LauncherLayout)shell;
             s.SetupBuild = ReadBool(key, "SetupBuildS30", defaultValue: true) ? GameBuild.S30 : GameBuild.S21;
 
             if (key.GetValue("DediPlaylist") is string pl && !string.IsNullOrWhiteSpace(pl))
@@ -228,6 +246,7 @@ public static class SettingsStore
                 ReadInt(key, "ClientHeight", ResolutionCatalog.DefaultHeight), ResolutionCatalog.DefaultHeight);
             s.ClientWindowMode = ResolutionCatalog.ClampWindowMode(
                 ReadInt(key, "ClientWindowMode", (int)ResolutionCatalog.DefaultWindowMode));
+            s.AllowCommunityMods = ReadBool(key, "AllowCommunityMods", defaultValue: false);
         }
         catch
         {
@@ -268,6 +287,7 @@ public static class SettingsStore
         key.SetValue("Cheats", settings.Cheats ? 1 : 0, RegistryValueKind.DWord);
         key.SetValue("FilterMapsByPlaylist", settings.FilterMapsByPlaylist ? 1 : 0, RegistryValueKind.DWord);
         key.SetValue("JoinWithoutDev", settings.JoinWithoutDev ? 1 : 0, RegistryValueKind.DWord);
+        key.SetValue("ShellMode", (int)settings.ShellMode, RegistryValueKind.DWord);
         key.SetValue("SimpleMode", settings.SimpleMode ? 1 : 0, RegistryValueKind.DWord);
         key.SetValue("SetupBuildS30", settings.SetupBuild == GameBuild.S30 ? 1 : 0, RegistryValueKind.DWord);
         key.SetValue("DediPlaylist", settings.DediPlaylist ?? string.Empty);
@@ -317,6 +337,7 @@ public static class SettingsStore
         key.SetValue("ClientWindowMode",
             (int)ResolutionCatalog.ClampWindowMode((int)settings.ClientWindowMode),
             RegistryValueKind.DWord);
+        key.SetValue("AllowCommunityMods", settings.AllowCommunityMods ? 1 : 0, RegistryValueKind.DWord);
         key.Flush();
     }
 
@@ -449,8 +470,17 @@ public sealed class LauncherSettings
     /// </summary>
     public bool JoinWithoutDev { get; set; } = true;
 
-    /// <summary>True = Simple player shell (default for new installs).</summary>
-    public bool SimpleMode { get; set; } = true;
+    /// <summary>Launcher chrome tier; Basic is the default for new installs.</summary>
+    public LauncherLayout ShellMode { get; set; } = LauncherLayout.Basic;
+
+    /// <summary>True while the player shell is up (Basic or Simple); false only in Advanced.</summary>
+    public bool SimpleMode
+    {
+        get => ShellMode != LauncherLayout.Advanced;
+        set => ShellMode = value
+            ? (ShellMode == LauncherLayout.Advanced ? LauncherLayout.Simple : ShellMode)
+            : LauncherLayout.Advanced;
+    }
 
     /// <summary>Last selected mode card playlist id.</summary>
     public string LastModePlaylist { get; set; } = string.Empty;
@@ -556,4 +586,7 @@ public sealed class LauncherSettings
 
     /// <summary>Install from the playtest CHANNEL instead of live.</summary>
     public bool JoinPlaytests { get; set; }
+
+    /// <summary>Allow unreviewed Thunderstore mods (the Community lane). Off by default.</summary>
+    public bool AllowCommunityMods { get; set; }
 }

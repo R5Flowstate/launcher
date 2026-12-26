@@ -49,6 +49,7 @@ public static class PluginEnablement
     public static IReadOnlyList<string> Reconcile(string installRoot, CuratedList list)
     {
         var before = Read(installRoot);
+        var communityPlugins = CommunityPlugins.Read(installRoot);
         var kept = new List<string>(before.Count);
         var removed = new List<string>();
         foreach (var pin in before)
@@ -63,6 +64,18 @@ public static class PluginEnablement
                 {
                     live = true;
                     break;
+                }
+            }
+
+            if (!live && !list.IsPluginRevoked(id, version))
+            {
+                foreach (var community in communityPlugins)
+                {
+                    if (community.Id == id && community.Version == version)
+                    {
+                        live = true;
+                        break;
+                    }
                 }
             }
 

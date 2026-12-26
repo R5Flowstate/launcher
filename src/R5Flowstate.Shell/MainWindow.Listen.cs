@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using System.Windows;
 using R5Flowstate.Contracts;
 using R5Flowstate.Spawn;
 
@@ -16,7 +17,6 @@ namespace R5Flowstate.Shell;
 public partial class MainWindow
 {
     const string ListenHostMarker = "local_host_start";
-    const string HostStartTag = "[LOCAL-HOST] start ";
 
     bool _listenSession;
     string _listenProbeKey = string.Empty;
@@ -89,7 +89,7 @@ public partial class MainWindow
         var result = SpawnRoleResult(LaunchRole.Client, args, quiet: true);
         if (!result.Ok)
         {
-            SetSimpleStatus(Loc.Get("status_generic_error"));
+            SetSimpleError(Loc.Get("status_generic_error"));
             Log("Play failed: " + (result.Error ?? "client spawn failed"));
             return;
         }
@@ -143,25 +143,74 @@ public partial class MainWindow
             SetSimpleStatus(Loc.Get("status_change_map_pick"));
     }
 
-    /// <summary>The match can also change from inside the game, and the server only takes settings once it is up.</summary>
+    /// <summary>The match can also change from inside the game: its lobby's Play button or Manage Local.</summary>
     void NoteListenLine(string line)
     {
-        if (!_listenSession)
+        if (!_listenSession || !HostReadyGate.TryParseLocalHostChange(line, out var playlist, out var map))
+            return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_listenSession)
+                FollowLiveMatch(playlist, map);
+        });
+    }
+
+    /// <summary>A separate server's ready line names the map only, so the mode is taken to be unchanged.</summary>
+    void NoteDediMapLine(string line)
+    {
+        if (!HostReadyGate.TryParseReadyMap(line, out var map))
+            return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            // During boot or our own change, another map's ready line is a step on the way.
+            if (_localRcon is null || _quickPlayBusy || _changeMapBusy || _pendingChangeMap is not null
+                || string.IsNullOrEmpty(_livePlaylist))
+                return;
+            FollowLiveMatch(_livePlaylist, map);
+        });
+    }
+
+    /// <summary>
+    /// Shows the running match as the pick. The echo of a change this launcher asked for
+    /// matches what is already live, so it never undoes a newer pick.
+    /// </summary>
+    void FollowLiveMatch(string playlist, string map)
+    {
+        if (string.Equals(playlist, _livePlaylist, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(map, _liveMap, StringComparison.OrdinalIgnoreCase))
             return;
 
-        var at = line.IndexOf(HostStartTag, StringComparison.Ordinal);
-        if (at >= 0)
-        {
-            var parts = line[(at + HostStartTag.Length)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 3 && parts[1] == "on")
-            {
-                Dispatcher.BeginInvoke(() =>
-                {
-                    _livePlaylist = parts[0];
-                    _liveMap = parts[2];
-                    RefreshSimplePlayButton();
-                });
-            }
-        }
+        _livePlaylist = playlist;
+        _liveMap = map;
+        Log($"[Play] game moved to {playlist} on {map}");
+        SelectLiveMatch(playlist, map);
+        RefreshSimplePlayButton();
+    }
+
+    void SelectLiveMatch(string playlist, string map)
+    {
+        bool Runs(MapOption m) => string.Equals(m.Stem, map, StringComparison.OrdinalIgnoreCase);
+        bool RunsMode(MapOption m) => Runs(m)
+            && string.Equals(m.PlaylistId, playlist, StringComparison.OrdinalIgnoreCase);
+
+        // The open mode wins a tie; a lobby has its own card whatever playlist it runs.
+        var cards = _modeCards.OrderBy(c => ReferenceEquals(c, _selectedMode) ? 0 : 1).ToList();
+        var card = IsLobbyStem(map)
+            ? cards.FirstOrDefault(c => IsLobbyStem(c.SelectedMapStem))
+            : cards.FirstOrDefault(c => c.Maps.Any(RunsMode)) ?? cards.FirstOrDefault(c => c.Maps.Any(Runs));
+        if (card is null)
+            return;
+
+        var option = card.Maps.FirstOrDefault(RunsMode) ?? card.Maps.FirstOrDefault(Runs);
+        if (!ReferenceEquals(card, _selectedMode))
+            SelectModeCard(card, persist: false);
+        if (option is not null)
+            ShowMapPick(option);
+        if (PanelBasicPicker?.Visibility == Visibility.Visible)
+            EnsureBasicPickerTiles();
+        BindConsoleMapPicker();
+        QueueLoadscreen();
+        StartMissingThumbs();
+        PersistSettingsFromUi();
     }
 }

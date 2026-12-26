@@ -204,6 +204,7 @@ public static class PluginInstaller
         if (!PluginStatement.IsId(id))
             return "bad id";
         PluginEnablement.RemoveId(installRoot, id);
+        CommunityPlugins.RemoveId(installRoot, id);
         if (!SafePath.TryJoin(installRoot, "platform/plugins/" + id, out var dir))
             return "bad path";
         if (!Directory.Exists(dir))

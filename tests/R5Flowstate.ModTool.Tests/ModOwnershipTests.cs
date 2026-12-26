@@ -18,6 +18,37 @@ public class ModOwnershipTests
         """;
 
     [Fact]
+    public void ModVdf_AcceptsConstantsAndConVarSettingBlocks()
+    {
+        const string vdf = """
+            "mod"
+            {
+            	"id"	"Skep.Sample"
+            	"Constants"
+            	{
+            		"HAS_X"	"Skep.Sample"
+            	}
+            	"ConVars"
+            	{
+            		"skep_enabled"
+            		{
+            			"flags"	"ARCHIVE RELEASE"
+            			"Setting"
+            			{
+            				"label"	"Enabled"
+            				"type"	"toggle"
+            			}
+            		}
+            	}
+            }
+            """;
+        var doc = ModVdf.Parse(vdf);
+        Assert.Equal("Skep.Sample", doc.Get("id"));
+        Assert.Contains(doc.Blocks, b => b.Name == "Constants");
+        Assert.Contains(doc.Blocks, b => b.Name == "ConVars");
+    }
+
+    [Fact]
     public void Appends_OwnOnlyTheirDeclaredFiles()
     {
         var doc = ModVdf.Parse(Vdf);

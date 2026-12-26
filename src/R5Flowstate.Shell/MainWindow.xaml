@@ -5,12 +5,13 @@
         xmlns:loc="clr-namespace:R5Flowstate.Shell"
         Title="R5Flowstate"
         Icon="{DynamicResource AppIcon}"
-        Height="737" Width="1135"
+        Height="737" Width="1194"
         MinHeight="640" MinWidth="1080"
         Background="{DynamicResource WindowBg}" Foreground="{DynamicResource TextPrimary}"
         FontFamily="Segoe UI" TextOptions.TextFormattingMode="Ideal"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
+        AllowDrop="True" PreviewDragEnter="OnModDragOver" PreviewDragOver="OnModDragOver" PreviewDrop="OnModDrop"
         PreviewKeyDown="OnWindowPreviewKeyDown">
   <WindowChrome.WindowChrome>
     <WindowChrome CaptionHeight="0"
@@ -21,6 +22,9 @@
   </WindowChrome.WindowChrome>
   <Window.Resources>
     <BooleanToVisibilityConverter x:Key="BoolVis"/>
+    <local:CommunityBrowseBadgeConverter x:Key="ModBadgeVis"/>
+    <local:CommunityInstalledTextConverter x:Key="CommunityRowText"/>
+    <local:CommunityInstalledVisibilityConverter x:Key="CommunityRowVis"/>
 
     <DataTemplate x:Key="ServerRowTemplate">
       <Border Background="{DynamicResource SurfaceBg}"
@@ -154,6 +158,10 @@
             </StackPanel>
             <TextBlock Text="{Binding Detail}" FontSize="12" Margin="0,4,0,0"
                        Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding FolderName, Converter={StaticResource CommunityRowText}}"
+                       Visibility="{Binding FolderName, Converter={StaticResource CommunityRowVis}}"
+                       FontSize="11" Margin="0,3,0,0"
+                       Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap"/>
           </StackPanel>
         </DockPanel>
       </Border>
@@ -175,6 +183,14 @@
                     Height="30" Padding="12,0" Margin="8,0,0,0"
                     Visibility="{Binding ShowDisable, Converter={StaticResource BoolVis}}"
                     Tag="{Binding}" Click="OnPluginDisable"/>
+            <Button Content="{loc:T engine_mods_approve}" Style="{StaticResource TextButtonAccent}"
+                    Height="30" Padding="12,0" Margin="8,0,0,0"
+                    Visibility="{Binding ShowApprove, Converter={StaticResource BoolVis}}"
+                    Tag="{Binding}" Click="OnPluginApprove"/>
+            <Button Content="{loc:T engine_mods_retry}" Style="{StaticResource TextButton}"
+                    Height="30" Padding="12,0" Margin="8,0,0,0"
+                    Visibility="{Binding ShowRetry, Converter={StaticResource BoolVis}}"
+                    Tag="{Binding}" Click="OnPluginRetry"/>
             <Button Content="{loc:T plugins_remove}" Style="{StaticResource TextButton}"
                     Height="30" Padding="12,0" Margin="8,0,0,0"
                     Visibility="{Binding ShowRemove, Converter={StaticResource BoolVis}}"
@@ -264,7 +280,11 @@
                        Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
               <TextBlock Text="{loc:T mods_badge_verified}" FontSize="11" FontWeight="SemiBold" Padding="7,1"
-                         Background="{DynamicResource AccentDim}" Foreground="{DynamicResource AccentBright}"/>
+                         Background="{DynamicResource AccentDim}" Foreground="{DynamicResource AccentBright}"
+                         Visibility="{Binding FullName, Converter={StaticResource ModBadgeVis}, ConverterParameter=verified}"/>
+              <TextBlock Text="{loc:T mods_badge_community}" FontSize="11" FontWeight="SemiBold" Padding="7,1"
+                         Background="{DynamicResource SurfaceRaised}" Foreground="{DynamicResource TextPrimary}"
+                         Visibility="{Binding FullName, Converter={StaticResource ModBadgeVis}, ConverterParameter=community}"/>
               <TextBlock Text="{loc:T mods_badge_official}" FontSize="11" FontWeight="SemiBold" Padding="7,1" Margin="6,0,0,0"
                          Background="{DynamicResource SurfaceRaised}" Foreground="{DynamicResource TextPrimary}"
                          Visibility="{Binding IsOfficial, Converter={StaticResource BoolVis}}"/>
@@ -994,23 +1014,19 @@
                   Visibility="Collapsed"
                   Click="OnBrowserRefresh"
                   ToolTip="{loc:T tip_refresh_servers}"/>
-          <Border Style="{StaticResource SegmentBar}" Margin="0,0,10,0" ToolTip="{loc:T tip_game_build}">
-            <StackPanel Orientation="Horizontal">
-              <Button x:Name="BtnHdrS21" Style="{StaticResource HeaderSeasonSegment}"
-                      Content="{loc:T game_build_s21}" Click="OnPickBuildS21"/>
-              <Button x:Name="BtnHdrS30" Style="{StaticResource HeaderSeasonSegment}" Click="OnPickBuildS30"
-                      AutomationProperties.Name="{loc:T game_build_s30}">
-                <StackPanel Orientation="Horizontal">
-                  <TextBlock Text="{loc:T game_build_s30}" VerticalAlignment="Center"/>
-                  <Border x:Name="BdgHdrS30New" Margin="8,0,0,0" Padding="5,0,5,1" CornerRadius="4"
-                          VerticalAlignment="Center" Background="{DynamicResource AccentBright}" Visibility="Collapsed">
-                    <TextBlock Text="{loc:T badge_new}" FontSize="10" FontWeight="Bold"
-                               Foreground="{DynamicResource PrimaryText}"/>
-                  </Border>
-                </StackPanel>
-              </Button>
-            </StackPanel>
-          </Border>
+          <Button x:Name="BtnHeaderLayout"
+                  Style="{StaticResource GhostButton}"
+                  Width="36" Height="32" Padding="0" Margin="0,0,6,0"
+                  AutomationProperties.Name="{loc:T label_launcher_layout}"
+                  Click="OnToggleLayoutClick">
+            <Viewbox Width="16" Height="16">
+              <Canvas Width="16" Height="16">
+                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                      StrokeThickness="1.5" StrokeLineJoin="Round"
+                      Data="M 2.5,1.5 H 13.5 A 1,1 0 0 1 14.5,2.5 V 13.5 A 1,1 0 0 1 13.5,14.5 H 2.5 A 1,1 0 0 1 1.5,13.5 V 2.5 A 1,1 0 0 1 2.5,1.5 Z M 1.5,5.5 H 14.5 M 6,5.5 V 14.5"/>
+              </Canvas>
+            </Viewbox>
+          </Button>
           <Button x:Name="BtnTabToolSettings"
                   Style="{StaticResource GhostButton}"
                   Width="36" Height="32" Padding="0"
@@ -1035,12 +1051,22 @@
                          Fill="{DynamicResource WindowBg}"
                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                          StrokeThickness="1.5"/>
-                <Ellipse Canvas.Left="8.2" Canvas.Top="10.2" Width="3.6" Height="3.6"
+               <Ellipse Canvas.Left="8.2" Canvas.Top="10.2" Width="3.6" Height="3.6"
                          Fill="{DynamicResource WindowBg}"
                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                          StrokeThickness="1.5"/>
               </Canvas>
             </Viewbox>
+          </Button>
+          <Button x:Name="BtnBasicMore"
+                  Style="{StaticResource GhostButton}"
+                  Width="36" Height="32" Padding="0" Margin="6,0,0,0"
+                  Visibility="Collapsed"
+                  Click="OnBasicMoreClick"
+                  ToolTip="{loc:T basic_more}">
+            <Path Data="M2,8 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 M6.4,8 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0 M10.8,8 a1.6,1.6 0 1,0 3.2,0 a1.6,1.6 0 1,0 -3.2,0"
+                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                  Width="16" Height="16" Stretch="Uniform"/>
           </Button>
         </StackPanel>
 
@@ -1133,6 +1159,15 @@
         <DockPanel>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                       Margin="16,0,0,0">
+            <Button x:Name="BtnFooterNotes" Style="{StaticResource TextButton}" Margin="0,0,14,0"
+                    Visibility="Collapsed" AutomationProperties.Name="{loc:T tab_notes}" Click="OnSimpleTabNotes">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{loc:T tab_notes}" FontSize="12" VerticalAlignment="Center"/>
+                <Ellipse x:Name="DotFooterNotesUnread" Width="7" Height="7" Margin="6,1,0,0"
+                         VerticalAlignment="Center" Fill="{DynamicResource Accent}" Visibility="Collapsed"/>
+              </StackPanel>
+            </Button>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Button Style="{StaticResource FooterIcon}" Click="OnOpenWebsite" ToolTip="{loc:T tip_website}">
               <Viewbox Width="15" Height="15">
                 <Canvas Width="16" Height="16">
@@ -1157,6 +1192,7 @@
                       Data="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
               </Viewbox>
             </Button>
+            </StackPanel>
             <TextBlock x:Name="TxtShellUpdateLink" Visibility="Collapsed"
                        Margin="10,0,0,0" FontSize="11.5" VerticalAlignment="Center">
               <Hyperlink Click="OnShellUpdateLinkClick"
@@ -1171,12 +1207,17 @@
           <Grid VerticalAlignment="Center" HorizontalAlignment="Stretch">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/>
               <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
             <Ellipse x:Name="DotSimpleStatus" Grid.Column="0" Width="6" Height="6"
                      Margin="0,0,8,0" VerticalAlignment="Center"
                      Fill="{DynamicResource Accent}"/>
-            <TextBlock x:Name="TxtSimpleStatus" Grid.Column="1" Text="{loc:T ready_to_play}"
+            <Button x:Name="BtnFooterOnline" Grid.Column="1" Style="{StaticResource TextButton}"
+                    Visibility="Collapsed" Click="OnSimpleTabServers" ToolTip="{loc:T tip_online_count}">
+              <TextBlock x:Name="TxtFooterOnline" FontFamily="Consolas" FontSize="11"/>
+            </Button>
+            <TextBlock x:Name="TxtSimpleStatus" Grid.Column="2" Text="{loc:T ready_to_play}"
                        FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMuted}"
                        VerticalAlignment="Center"
                        TextWrapping="NoWrap"
@@ -1546,10 +1587,6 @@
                             <TextBlock Text="{loc:T pill_client}" VerticalAlignment="Center"
                                        Foreground="{DynamicResource TextSecondary}"/>
                             <TextBlock x:Name="TxtPillGame" Margin="8,0,0,0" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            <StackPanel x:Name="ChipDeveloper" Orientation="Horizontal" Visibility="Collapsed">
-                              <Border Style="{StaticResource PillDivider}"/>
-                              <TextBlock Text="{loc:T developer}" Style="{StaticResource PillFlag}"/>
-                            </StackPanel>
                             <Path Data="M0,4 L4,0 L8,4" Margin="8,0,0,0" VerticalAlignment="Center"
                                   Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.4"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
@@ -1582,14 +1619,6 @@
                                        LostFocus="OnClientResolutionLostFocus"/>
                               <TextBox x:Name="TxtClientHeight" Visibility="Collapsed"
                                        LostFocus="OnClientResolutionLostFocus"/>
-                              <DockPanel Style="{StaticResource SettingRow}" ToolTip="{loc:T tip_developer}">
-                                <CheckBox x:Name="ChkSimpleDeveloper" DockPanel.Dock="Right"
-                                          Style="{StaticResource ToggleSwitch}"
-                                          AutomationProperties.Name="{loc:T developer}"
-                                          Checked="OnSimpleLaunchOptionsChanged"
-                                          Unchecked="OnSimpleLaunchOptionsChanged"/>
-                                <TextBlock Text="{loc:T developer}" Style="{StaticResource SettingLabel}"/>
-                              </DockPanel>
                               <DockPanel x:Name="RowUseDx12" Style="{StaticResource SettingRow}">
                                 <CheckBox x:Name="ChkUseDx12" DockPanel.Dock="Right"
                                           Style="{StaticResource ToggleSwitch}"
@@ -1620,6 +1649,17 @@
                           <TextBlock Text="{loc:T use_ea_persona}" Margin="8,0,0,0" VerticalAlignment="Center"
                                      Foreground="{DynamicResource TextPrimary}"/>
                         </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0"
+                                    Background="Transparent" ToolTip="{loc:T tip_developer}">
+                          <CheckBox x:Name="ChkSimpleDeveloper"
+                                    Style="{StaticResource ToggleSwitch}"
+                                    AutomationProperties.Name="{loc:T developer}"
+                                    AutomationProperties.HelpText="{loc:T tip_developer}"
+                                    Checked="OnSimpleLaunchOptionsChanged"
+                                    Unchecked="OnSimpleLaunchOptionsChanged"/>
+                          <TextBlock Text="{loc:T developer}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                     Foreground="{DynamicResource TextPrimary}"/>
+                        </StackPanel>
                       </StackPanel>
                     </DockPanel>
                   </Border>
@@ -1640,12 +1680,54 @@
                             </Canvas>
                           </Viewbox>
                         </Button>
+                        <Grid DockPanel.Dock="Right" Width="220" Margin="12,0,10,0">
+                          <TextBox x:Name="TxtMapSearch" Height="30" FontSize="12"
+                                   Padding="28,0,8,0" VerticalContentAlignment="Center"
+                                   AutomationProperties.Name="{loc:T map_search}"
+                                   TextChanged="OnMapSearchChanged"/>
+                          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                     IsHitTestVisible="False" HorizontalAlignment="Left"
+                                     Margin="8,0,0,0" VerticalAlignment="Center"
+                                     Foreground="{DynamicResource TextMuted}"/>
+                          <TextBlock Text="{loc:T map_search}" IsHitTestVisible="False"
+                                     FontSize="12" Margin="28,0,8,0" VerticalAlignment="Center"
+                                     TextTrimming="CharacterEllipsis"
+                                     Foreground="{DynamicResource TextMuted}">
+                            <TextBlock.Style>
+                              <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding Text, ElementName=TxtMapSearch}" Value="">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </TextBlock.Style>
+                          </TextBlock>
+                        </Grid>
                         <TextBlock Text="{loc:T choose_map}" Style="{StaticResource SectionLabel}"
                                    Margin="0" VerticalAlignment="Center"/>
                       </DockPanel>
                       <ScrollViewer VerticalScrollBarVisibility="Auto"
                                     HorizontalScrollBarVisibility="Disabled">
                         <ItemsControl x:Name="ListMapTiles">
+                          <ItemsControl.GroupStyle>
+                            <GroupStyle>
+                              <GroupStyle.HeaderTemplate>
+                                <DataTemplate>
+                                  <DockPanel Margin="2,9,10,7">
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource ModeRailGroup}"
+                                               Margin="4,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding ItemCount}" DockPanel.Dock="Right" Margin="8,0,6,0"
+                                               FontFamily="Consolas" FontSize="10" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource BorderStrong}"/>
+                                    <Separator Background="{DynamicResource BorderSoft}" Height="1"
+                                               Margin="0" VerticalAlignment="Center"/>
+                                  </DockPanel>
+                                </DataTemplate>
+                              </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                          </ItemsControl.GroupStyle>
                           <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                               <WrapPanel/>
@@ -1663,6 +1745,173 @@
                     </DockPanel>
                   </Border>
                 </Grid>
+              </Grid>
+              <Grid x:Name="PanelBasicPlay" Margin="14" Visibility="Collapsed">
+                <Border CornerRadius="12" ClipToBounds="True" Background="{DynamicResource HeroBg}">
+                  <Grid local:RoundedClip.Radius="12">
+                    <Image x:Name="ImgBasicHero" Stretch="UniformToFill"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           RenderOptions.BitmapScalingMode="LowQuality"/>
+                    <Border VerticalAlignment="Bottom" Height="240" Background="{DynamicResource HeroShade}"/>
+                    <StackPanel VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="26,0,310,22">
+                      <TextBlock x:Name="TxtBasicTitle" Text="" FontSize="40" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource HeroTitle}" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock x:Name="TxtBasicMap" Text="" FontSize="18" FontWeight="SemiBold" Margin="0,2,0,0"
+                                 Foreground="{DynamicResource AccentBright}" TextTrimming="CharacterEllipsis"/>
+                      <TextBlock x:Name="TxtBasicBlurb" Text="" FontSize="14" Margin="0,4,0,0"
+                                 Foreground="{DynamicResource HeroSubtitle}" TextTrimming="CharacterEllipsis"/>
+                      <Button x:Name="BtnBasicPick" Style="{StaticResource GhostButton}" Height="34" Padding="14,0"
+                              Margin="0,14,0,0" HorizontalAlignment="Left" Background="{DynamicResource HeroChip}"
+                              Content="{loc:T basic_pick}" FontSize="13" FontWeight="SemiBold"
+                              Click="OnBasicOpenPicker"/>
+                    </StackPanel>
+                    <Button x:Name="BtnBasicReloadLoadscreen"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0"
+                            Width="36" Height="36" Padding="0"
+                            Style="{StaticResource GhostButton}"
+                            Background="{DynamicResource HeroChip}"
+                            BorderBrush="{DynamicResource HeroChipEdge}" BorderThickness="1"
+                            Visibility="Collapsed"
+                            Click="OnReloadLoadscreen"
+                            ToolTip="{loc:T tip_shuffle_loadscreen}">
+                      <Viewbox Width="15" Height="15">
+                        <Canvas Width="16" Height="16">
+                          <Path Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
+                                StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                Data="M 14 8 A 6 6 0 1 1 12.2 3.8"/>
+                          <Path Fill="{DynamicResource TextSecondary}"
+                                Data="M 15.2 1 L 15.2 5.2 L 11 5.2 Z"/>
+                        </Canvas>
+                      </Viewbox>
+                    </Button>
+                    <Button x:Name="BtnBasicPlay"
+                            Style="{StaticResource PlayBarButton}"
+                            Content="{loc:T play}"
+                            Height="60" MinWidth="232" Padding="44,0"
+                            FontSize="20"
+                            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,26,24"
+                            RenderTransformOrigin="0.5,0.5"
+                            MouseEnter="OnPlayHover" MouseLeave="OnPlayHover"
+                            Click="OnPlay"/>
+                  </Grid>
+                </Border>
+                <Border x:Name="PanelBasicPicker" Visibility="Collapsed"
+                        CornerRadius="12" Background="{DynamicResource MapPickerBg}">
+                  <Grid Margin="18,16,18,16">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="220"/>
+                      <ColumnDefinition Width="18"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <DockPanel Grid.Column="0">
+                      <TextBlock DockPanel.Dock="Top" Text="{loc:T basic_chip_mode}"
+                                 Style="{StaticResource SectionLabel}" Margin="6,2,0,8"/>
+                      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl x:Name="ListBasicModes">
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Button ToolTip="{Binding Blurb}" Tag="{Binding}"
+                                      Style="{StaticResource ModeRailItem}" Click="OnBasicModeClick">
+                                <DockPanel LastChildFill="True">
+                                  <TextBlock Text="{Binding MapCountLabel}" DockPanel.Dock="Right" Margin="8,0,0,0"
+                                             VerticalAlignment="Center" FontFamily="Consolas" FontSize="10">
+                                    <TextBlock.Style>
+                                      <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+                                        <Style.Triggers>
+                                          <DataTrigger Binding="{Binding IsSelected}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                                          </DataTrigger>
+                                        </Style.Triggers>
+                                      </Style>
+                                    </TextBlock.Style>
+                                  </TextBlock>
+                                  <TextBlock Text="{Binding Title}" VerticalAlignment="Center"
+                                             TextTrimming="CharacterEllipsis"/>
+                                </DockPanel>
+                              </Button>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </DockPanel>
+                    <DockPanel Grid.Column="2">
+                      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Width="36" Height="32" Padding="0"
+                                Style="{StaticResource GhostButton}"
+                                Click="OnBasicPickerClose" ToolTip="{loc:T close}">
+                          <Viewbox Width="12" Height="12">
+                            <Canvas Width="12" Height="12">
+                              <Path Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.8"
+                                    StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                    Data="M 1 1 L 11 11 M 11 1 L 1 11"/>
+                            </Canvas>
+                          </Viewbox>
+                        </Button>
+                        <Grid DockPanel.Dock="Right" Width="220" Margin="12,0,10,0">
+                          <TextBox x:Name="TxtBasicMapSearch" Height="30" FontSize="12"
+                                   Padding="28,0,8,0" VerticalContentAlignment="Center"
+                                   AutomationProperties.Name="{loc:T map_search}"
+                                   TextChanged="OnMapSearchChanged"/>
+                          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                     IsHitTestVisible="False" HorizontalAlignment="Left"
+                                     Margin="8,0,0,0" VerticalAlignment="Center"
+                                     Foreground="{DynamicResource TextMuted}"/>
+                          <TextBlock Text="{loc:T map_search}" IsHitTestVisible="False"
+                                     FontSize="12" Margin="28,0,8,0" VerticalAlignment="Center"
+                                     TextTrimming="CharacterEllipsis"
+                                     Foreground="{DynamicResource TextMuted}">
+                            <TextBlock.Style>
+                              <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                                <Style.Triggers>
+                                  <DataTrigger Binding="{Binding Text, ElementName=TxtBasicMapSearch}" Value="">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                  </DataTrigger>
+                                </Style.Triggers>
+                              </Style>
+                            </TextBlock.Style>
+                          </TextBlock>
+                        </Grid>
+                        <TextBlock x:Name="TxtBasicPickerTitle" Style="{StaticResource SectionLabel}"
+                                   Margin="2,0,0,0" VerticalAlignment="Center"/>
+                      </DockPanel>
+                      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl x:Name="ListBasicMapTiles">
+                          <ItemsControl.GroupStyle>
+                            <GroupStyle>
+                              <GroupStyle.HeaderTemplate>
+                                <DataTemplate>
+                                  <DockPanel Margin="2,9,10,7">
+                                    <TextBlock Text="{Binding Name}" Style="{StaticResource ModeRailGroup}"
+                                               Margin="4,0,8,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding ItemCount}" DockPanel.Dock="Right" Margin="8,0,6,0"
+                                               FontFamily="Consolas" FontSize="10" VerticalAlignment="Center"
+                                               Foreground="{DynamicResource BorderStrong}"/>
+                                    <Separator Background="{DynamicResource BorderSoft}" Height="1"
+                                               Margin="0" VerticalAlignment="Center"/>
+                                  </DockPanel>
+                                </DataTemplate>
+                              </GroupStyle.HeaderTemplate>
+                            </GroupStyle>
+                          </ItemsControl.GroupStyle>
+                          <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                              <WrapPanel/>
+                            </ItemsPanelTemplate>
+                          </ItemsControl.ItemsPanel>
+                          <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                              <Button Tag="{Binding}" Click="OnMapTileClick"
+                                      Style="{StaticResource MapTile}"
+                                      ToolTip="{Binding Stem}"/>
+                            </DataTemplate>
+                          </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                      </ScrollViewer>
+                    </DockPanel>
+                  </Grid>
+                </Border>
               </Grid>
               <Border x:Name="PanelSimpleSetup" Visibility="Collapsed"
                       CornerRadius="4" ClipToBounds="True"
@@ -2096,7 +2345,7 @@
                       Visibility="Collapsed"
                       Click="OnDisconnectClick"
                       ToolTip="{loc:T tip_disconnect}"/>
-              <Border DockPanel.Dock="Left" Style="{StaticResource SegmentBar}"
+              <Border x:Name="SegServersBuild" DockPanel.Dock="Left" Style="{StaticResource SegmentBar}"
                       Margin="0,0,12,0" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal">
                   <Button x:Name="BtnServersS21" Style="{StaticResource RingSegment}"
@@ -2278,7 +2527,13 @@
           <DockPanel x:Name="PanelSimpleMods" Margin="20,12,20,12" Visibility="Collapsed">
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" LastChildFill="True">
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <Grid Width="250" Height="32" Margin="0,0,20,0">
+                <CheckBox x:Name="ChkAllowCommunityMods" Content="{loc:T mods_allow_community}"
+                          Margin="0,0,18,0" VerticalAlignment="Center"
+                          Checked="OnAllowCommunityModsChanged" Unchecked="OnAllowCommunityModsChanged"/>
+                <CheckBox x:Name="ChkAllowEngineMods" Content="{loc:T engine_mods_allow}"
+                          Margin="0,0,18,0" VerticalAlignment="Center"
+                          Checked="OnAllowEngineModsChanged" Unchecked="OnAllowEngineModsChanged"/>
+                <Grid x:Name="BoxModsSearch" Width="250" Height="32" Margin="0,0,20,0">
                   <TextBox x:Name="TxtModsSearch" VerticalContentAlignment="Center"
                            TextChanged="OnModsSearchChanged"/>
                   <TextBlock x:Name="TxtModsSearchHint" Text="{loc:T mods_search}" IsHitTestVisible="False"
@@ -2347,6 +2602,8 @@
                   <Button x:Name="BtnModsUpdateAll" DockPanel.Dock="Right" Style="{StaticResource FlatUpdateButton}"
                           Height="30" FontSize="12.5" Padding="14,0" Margin="18,0,0,0"
                           Click="OnModsUpdateAll" Visibility="Collapsed"/>
+                  <Button x:Name="BtnModsPause" DockPanel.Dock="Right" Style="{StaticResource TextButton}"
+                          Margin="18,0,0,0" Click="OnModsPauseClick" Visibility="Collapsed"/>
                   <TextBlock x:Name="TxtModsOrderHint" DockPanel.Dock="Right" Text="{loc:T mods_order_hint}"
                              FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextMuted}"/>
                   <StackPanel Orientation="Horizontal">
@@ -2446,7 +2703,7 @@
                 </Border>
                 <DockPanel>
                   <Border DockPanel.Dock="Top" Margin="0,0,0,10" Padding="12,8" Background="{DynamicResource AccentDim}">
-                    <TextBlock Text="{loc:T mods_verified_notice}" FontSize="12.5" FontWeight="SemiBold"
+                    <TextBlock Text="{loc:T mods_browse_notice}" FontSize="12.5" FontWeight="SemiBold"
                                Foreground="{DynamicResource AccentBright}" TextWrapping="Wrap"/>
                   </Border>
                   <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
@@ -2520,8 +2777,12 @@
           </DockPanel>
           <DockPanel x:Name="PanelSimplePlugins" Margin="20,12,20,12" Visibility="Collapsed">
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-              <Button x:Name="BtnPluginsRefresh" DockPanel.Dock="Right" Content="{loc:T plugins_refresh}"
-                      Style="{StaticResource TextButton}" Click="OnPluginsRefresh"/>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="BtnPluginsEngineFile" Content="{loc:T engine_mods_install_file}"
+                        Style="{StaticResource TextButton}" Click="OnPluginEngineInstall"/>
+                <Button x:Name="BtnPluginsRefresh" Content="{loc:T plugins_refresh}"
+                        Style="{StaticResource TextButton}" Click="OnPluginsRefresh"/>
+              </StackPanel>
               <StackPanel Orientation="Horizontal">
                 <Button Content="{loc:T mods_installed}" Style="{StaticResource TabButton}" Click="OnPluginsShowModsInstalled"/>
                 <Button Content="{loc:T mods_browse_tab}" Style="{StaticResource TabButton}" Click="OnPluginsShowModsBrowse"/>
@@ -2835,6 +3096,18 @@
                   <TextBlock Text="{loc:T settings_general}" Style="{StaticResource PageTitle}" Margin="0,0,0,14"/>
                   <Border Style="{StaticResource SettingCard}">
                     <StackPanel>
+                      <DockPanel x:Name="RowLauncherLayout" Style="{StaticResource SettingRow}" ToolTip="{loc:T tip_launcher_layout}">
+                        <Border DockPanel.Dock="Right" Style="{StaticResource SegmentBar}">
+                          <StackPanel Orientation="Horizontal">
+                            <Button x:Name="BtnLayoutBasic" Style="{StaticResource TickSegment}"
+                                    Content="{loc:T layout_basic}" Tag="Basic" Click="OnLauncherLayoutClick"/>
+                            <Button x:Name="BtnLayoutSimple" Style="{StaticResource TickSegment}"
+                                    Content="{loc:T layout_standard}" Tag="Simple" Click="OnLauncherLayoutClick"/>
+                          </StackPanel>
+                        </Border>
+                        <TextBlock Text="{loc:T label_launcher_layout}" Style="{StaticResource SettingLabel}"/>
+                      </DockPanel>
+                      <Border Style="{StaticResource SettingRule}"/>
                       <DockPanel Style="{StaticResource SettingRow}">
                         <ComboBox x:Name="CmbUiLanguage" DockPanel.Dock="Right" Width="220"
                                   Style="{StaticResource DarkCombo}" Height="32"
@@ -3449,6 +3722,14 @@
 
     <Border x:Name="BuildFlash" Grid.Row="0" Grid.RowSpan="2" Opacity="0" IsHitTestVisible="False"
             Background="{DynamicResource Accent}"/>
+
+    <Border x:Name="PanelModDrop" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed" IsHitTestVisible="False"
+            Background="{DynamicResource MapPickerBg}">
+      <Border Margin="28" CornerRadius="12" BorderThickness="2" BorderBrush="{DynamicResource Accent}">
+        <TextBlock Text="{loc:T mods_drop_hint}" FontSize="24" FontWeight="SemiBold"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource TextPrimary}"/>
+      </Border>
+    </Border>
 
     <!-- Window edge, so the frame reads against a dark desktop. Overlay, not a
          real border: it must not shift layout or shadow the resize grip. -->

@@ -234,8 +234,9 @@ public sealed class ModeCardViewModel : INotifyPropertyChanged
 /// runs the owning mode on it.</summary>
 public sealed class MapOption
 {
-    public MapOption(string stem, string displayName, string playlistId = "")
+    public MapOption(string stem, string displayName, string playlistId = "", bool isMod = false)
     {
+        IsMod = isMod;
         Stem = stem;
         DisplayName = displayName;
         PlaylistId = playlistId;
@@ -246,6 +247,8 @@ public sealed class MapOption
 
     /// <summary>+launchplaylist for this mode on this map; empty for a bare stem.</summary>
     public string PlaylistId { get; }
+
+    public bool IsMod { get; }
 
     public override string ToString() => DisplayName;
 
@@ -303,5 +306,6 @@ public sealed class MapOption
     public static MapOption FromVariant(ModeVariant v, IReadOnlyDictionary<string, string>? names) =>
         new(v.MapStem,
             ModeCardViewModel.LocalizedMap(v.MapStem, v.MapTitle, names),
-            v.PlaylistId);
+            v.PlaylistId,
+            v.IsMod);
 }

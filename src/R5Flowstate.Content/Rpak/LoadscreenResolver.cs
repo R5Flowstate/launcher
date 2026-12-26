@@ -179,7 +179,16 @@ public static class LoadscreenResolver
         IReadOnlyList<string> list;
         try
         {
-            list = Directory.EnumerateFiles(dir, "loadscreen_*.rpak")
+            // Top level plus the subfolders next to it: a dev install parks the retail
+            // loadscreens it dropped in paks/Win64/_nocos_retail, and the lobby may show
+            // every art screen the install carries. Reparse points stay out.
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+            };
+            list = Directory.EnumerateFiles(dir, "loadscreen_*.rpak", options)
                 .Where(p => new FileInfo(p).Length >= 4096)
                 .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -197,47 +206,12 @@ public static class LoadscreenResolver
         return list;
     }
 
-    private static readonly object s_lobbyGate = new();
-    private static string? s_lobbyRoot;
-    private static IReadOnlyList<string>? s_lobbyPaks;
-
     /// <summary>
-    /// The lobby's pool: art paks plus every map's own loadscreen. S30 ships almost no
-    /// art paks, so art alone would leave the lobby on one or two images.
+    /// The lobby's pool: only the standalone art loadscreens (<c>loadscreen_*.rpak</c>).
+    /// The maps' own &lt;map&gt;_loadscreen.rpak are the default art of those maps and never
+    /// stand in for the lobby.
     /// </summary>
-    public static IReadOnlyList<string> ListLobbyPaks(string installRoot)
-    {
-        if (string.IsNullOrWhiteSpace(installRoot))
-            return Array.Empty<string>();
-
-        lock (s_lobbyGate)
-        {
-            if (s_lobbyPaks is not null &&
-                string.Equals(s_lobbyRoot, installRoot, StringComparison.OrdinalIgnoreCase))
-                return s_lobbyPaks;
-        }
-
-        var list = new List<string>(ListArtPaks(installRoot));
-        var dir = Path.Combine(installRoot, "paks", "Win64");
-        try
-        {
-            if (Directory.Exists(dir))
-                list.AddRange(Directory.EnumerateFiles(dir, "mp_*_loadscreen.rpak")
-                    .Where(p => !Path.GetFileName(p).Contains("lobby", StringComparison.OrdinalIgnoreCase)
-                                && new FileInfo(p).Length >= 4096)
-                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
-        }
-        catch
-        {
-        }
-
-        lock (s_lobbyGate)
-        {
-            s_lobbyRoot = installRoot;
-            s_lobbyPaks = list;
-        }
-        return list;
-    }
+    public static IReadOnlyList<string> ListLobbyPaks(string installRoot) => ListArtPaks(installRoot);
 
     public static bool TryDecode(
         string installRoot,

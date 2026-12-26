@@ -10,6 +10,7 @@ public partial class MainWindow
 {
     private readonly List<ServerRowViewModel> _serverRows = new();
     private DispatcherTimer? _browserTimer;
+    private DispatcherTimer? _onlineTimer;
     private CancellationTokenSource? _browserCts;
     private enum SimpleTab { Play, Servers, Leaderboards, Console, Mods, Plugins, Replays, Blog, Notes, Settings, Advanced }
 
@@ -29,6 +30,17 @@ public partial class MainWindow
             if (IsBrowserVisible())
                 await RefreshServerListAsync(quiet: true).ConfigureAwait(true);
         };
+        // Every two seconds until the channel names the server version to ask for, then once a minute.
+        _onlineTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        _onlineTimer.Tick += async (_, _) =>
+        {
+            if (_manifest is null && string.IsNullOrEmpty(_liveGate))
+                return;
+            _onlineTimer.Interval = TimeSpan.FromMinutes(1);
+            try { await RefreshOnlineCountAsync().ConfigureAwait(true); }
+            catch (Exception ex) { Log("Online count failed: " + ex.Message); }
+        };
+        _onlineTimer.Start();
         ApplySimpleTab(_settings.SimpleMode ? SimpleTab.Play : SimpleTab.Advanced);
         RefreshDediModPolicyUi();
     }
@@ -138,6 +150,14 @@ public partial class MainWindow
 
     private void ApplySimpleTab(SimpleTab tab)
     {
+        // Basic has three tabs plus Settings and the news pages; a request for a hidden one (console during a launch,
+        // a crash report) keeps the player where they are.
+        static bool InBasic(SimpleTab t) => t is SimpleTab.Play or SimpleTab.Mods or SimpleTab.Servers
+            or SimpleTab.Settings or SimpleTab.Notes or SimpleTab.Blog;
+        if (_settings.ShellMode == LauncherLayout.Basic && !InBasic(tab))
+            tab = InBasic(_simpleTab) ? _simpleTab : SimpleTab.Play;
+        if (tab != SimpleTab.Play && PanelBasicPicker is not null)
+            PanelBasicPicker.Visibility = Visibility.Collapsed;
         if (tab != _simpleTab)
             AnimateTabChange();
         var modeChanged = _settings.SimpleMode == (tab == SimpleTab.Advanced);
@@ -369,12 +389,51 @@ public partial class MainWindow
             ClearServerList();
     }
 
+    private Task<ServerListResult> FetchServersAsync(CancellationToken ct)
+    {
+        var root = TxtInstallRoot?.Text?.Trim() ?? string.Empty;
+        var wire = VersionIdentity.WireForBuild(
+            VersionIdentity.ResolveExpectedWireVersion(root, _manifest?.EffectiveGateName ?? _liveGate),
+            BuildOf(root));
+        return MasterServerClient.ListServersAsync(CurrentMasterServerUrl(), wire, Loc.Code, ct);
+    }
+
+    /// <summary>The footer's count. It never touches the Servers list, and hides when it does not know.</summary>
+    private async Task RefreshOnlineCountAsync()
+    {
+        if (!IsLoaded || _windowClosing || WindowState == WindowState.Minimized
+            || _simpleTab == SimpleTab.Servers || SessionLive)
+            return;
+        var root = ReadInstallPathBox();
+        if (NeedsSetup(root) || !ServersUnlocked())
+        {
+            PaintOnlineCount(null, 0);
+            return;
+        }
+
+        var result = await FetchServersAsync(CancellationToken.None).ConfigureAwait(true);
+        // The folder can move to the other game version while the request is out.
+        if (_windowClosing || !string.Equals(root, ReadInstallPathBox(), StringComparison.OrdinalIgnoreCase))
+            return;
+        PaintOnlineCount(result.Success && !result.UpdateRequired ? result.Servers.Count : null,
+            result.Success ? result.Servers.Sum(s => s.NumPlayers) : 0);
+    }
+
+    private void PaintOnlineCount(int? servers, int players)
+    {
+        _onlineCount = servers is { } n ? (n, players) : null;
+        PaintFooter();
+    }
+
+    private (int Servers, int Players)? _onlineCount;
+
     private async Task RefreshServerListAsync(bool quiet)
     {
         if (NeedsSetup(ReadInstallPathBox()) || !ServersUnlocked())
         {
             ClearServerList();
             RefreshServersLockedChrome();
+            PaintOnlineCount(null, 0);
             return;
         }
 
@@ -385,16 +444,10 @@ public partial class MainWindow
         if (!quiet)
             SetBrowserStatus(Loc.Get("lb_refreshing"));
 
-        var root = TxtInstallRoot?.Text?.Trim() ?? string.Empty;
-        var wire = VersionIdentity.WireForBuild(
-            VersionIdentity.ResolveExpectedWireVersion(root, _manifest?.EffectiveGateName ?? _liveGate),
-            BuildOf(root));
-        var url = CurrentMasterServerUrl();
-
         ServerListResult result;
         try
         {
-            result = await MasterServerClient.ListServersAsync(url, wire, Loc.Code, ct).ConfigureAwait(true);
+            result = await FetchServersAsync(ct).ConfigureAwait(true);
         }
         catch (OperationCanceledException)
         {
@@ -415,12 +468,14 @@ public partial class MainWindow
 
         if (!result.Success)
         {
+            PaintOnlineCount(null, 0);
             SetBrowserStatus(result.Error ?? Loc.Get("browser_failed"));
             return;
         }
 
         if (result.UpdateRequired)
         {
+            PaintOnlineCount(null, 0);
             SetBrowserStatus(Loc.Get("browser_update_required"));
             return;
         }
@@ -457,9 +512,12 @@ public partial class MainWindow
         var players = 0;
         foreach (var r in _serverRows)
             players += r.Listing.NumPlayers;
-        SetBrowserStatus(n == 0
-            ? Loc.Get("browser_none")
-            : Loc.Format("browser_count", n, players));
+        PaintOnlineCount(n, players);
+        if (TxtBrowserStatus is not null)
+            TxtBrowserStatus.Text = n == 0 ? Loc.Get("browser_none") : Loc.Format("browser_count", n, players);
+        // The footer carries the count itself, so only the refresh notice has to go.
+        if (string.Equals(TxtSimpleStatus?.Text, Loc.Get("lb_refreshing"), StringComparison.Ordinal))
+            SetSimpleStatus(Loc.Get("ready_to_play"));
     }
 
     private ServerRowViewModel ToRow(ServerListing listing)
@@ -891,7 +949,7 @@ public partial class MainWindow
             {
                 RestoreSessionMods(force: true);
                 if (_settings.SimpleMode)
-                    SetSimpleStatus(Loc.Get("status_join_failed_start"));
+                    SetSimpleError(Loc.Get("status_join_failed_start"));
                 else
                     SetError(clientResult.Error ?? "client spawn failed");
                 return;
@@ -914,7 +972,7 @@ public partial class MainWindow
             if (!ProcessSpawner.IsRoleAlive(LaunchRole.Client, TxtInstallRoot.Text.Trim()))
                 RestoreSessionMods(force: true);
             if (_settings.SimpleMode)
-                SetSimpleStatus(Loc.Get("status_join_failed"));
+                SetSimpleError(Loc.Get("status_join_failed"));
             else
             {
                 SetError(ex.Message);

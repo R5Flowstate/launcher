@@ -459,11 +459,11 @@ public partial class MainWindow
         if (_selectedMode is null)
             return;
         if (CmbConsoleMap?.SelectedItem is MapOption opt)
-            _selectedMode.SelectedMap = opt;
+            ShowMapPick(opt);
 
         PersistSettingsFromUi();
-        RefreshHeroChrome();
         QueueLoadscreen();
+        StartMissingThumbs();
         RefreshChangeMapButton();
     }
 
@@ -799,6 +799,7 @@ public partial class MainWindow
         var pending = _pendingChangeMap;
         if (pending is not null && HostReadyGate.IsMapReadyLine(line, pending))
             NoteMapChangeReady();
+        NoteDediMapLine(line);
 
         if (HostReadyGate.IsLevelLoadLine(line))
             NoteHostLevelLoad();

@@ -3,10 +3,19 @@
   "kind": "notes",
   "entries": [
     {
-      "date": "14 Dec 2026",
+      "date": "25 Dec 2026",
       "title": "Launcher 0.1.70",
       "items": [
-        "Show R5F 2.1 in the launcher instead of R5F 2.0"
+        "New Basic layout visual clutter free",
+        "Custom maps show inside Free Roam, FFA and TDM",
+        "Search in the map picker",
+        "Fix install a mod by dropping it in the launcher",
+        "Turn all mods off and back on with one button",
+        "Install community mods made for Season 30",
+        "Fix Pause or cancel buttons in updates and repairs",
+        "Show R5F version in the launcher screen",
+        "Failed downloads stay on screen so you can see what went wrong",
+        "Fix \"Leave my files\" keeping old game files after an update"
       ]
     },
     {

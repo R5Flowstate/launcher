@@ -65,6 +65,9 @@ public sealed class PlaylistEntry
     /// <summary>Host settings declared by r5f_setting_* vars, in file order, own block first.</summary>
     public IReadOnlyList<PlaylistSetting> Settings { get; init; } = Array.Empty<PlaylistSetting>();
 
+    /// <summary>A mod's playlist that puts its map into a base mode instead of adding a mode.</summary>
+    public bool IsModMap { get; init; }
+
     // DisplayName already includes "Label  (id)" when localized.
     public override string ToString() =>
         string.IsNullOrWhiteSpace(DisplayName) ? Id : DisplayName;
@@ -123,6 +126,9 @@ public sealed class ModeVariant
 
     /// <summary>Label from r5f_mode_map_title; empty means use the map's own name.</summary>
     public string MapTitle { get; init; } = string.Empty;
+
+    /// <summary>The map comes from a mod, so the picker lists it apart.</summary>
+    public bool IsMod { get; init; }
 }
 
 /// <summary>
@@ -185,6 +191,9 @@ public sealed class PlaylistCatalog
     /// <summary>Stems listed in platform/r5f_wip_maps.txt, file order. Offered
     /// in addition to the ship allowlist when the files are on disk.</summary>
     public IReadOnlyList<string> WipOrder { get; init; } = Array.Empty<string>();
+
+    /// <summary>Maps that enabled mods add; never one the base install already has.</summary>
+    public IReadOnlySet<string> ModMaps { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Every map this install can launch, in picker order.</summary>
     public IReadOnlyList<string> InstalledMaps => Curate(AllMaps);
@@ -298,8 +307,14 @@ public sealed class PlaylistCatalog
             return Installed(entry.PinnedMap) ? new[] { entry.PinnedMap } : Array.Empty<string>();
         if (entry.Maps.Count >= 2)
             return ExcludeOwnButtonMaps(Curate(entry.Maps), playlistId);
-        return ExcludeOwnButtonMaps(Curate(AllMaps), playlistId);
+        var any = ExcludeOwnButtonMaps(Curate(AllMaps), playlistId);
+        // Only Free Roam needs nothing from a map; other modes get a mod's map when the mod asks for it.
+        return ModMaps.Count == 0 || string.Equals(entry.Id, FreeRoamPlaylist, StringComparison.OrdinalIgnoreCase)
+            ? any
+            : any.Where(m => !ModMaps.Contains(m)).ToList();
     }
+
+    public const string FreeRoamPlaylist = "survival_dev";
 
     private IReadOnlyList<string> ExcludeOwnButtonMaps(IReadOnlyList<string> stems, string? playlistId)
     {
@@ -426,6 +441,9 @@ public static class PlaylistCatalogLoader
 
         var onDisk = DiscoverMapsOnDisk(installRoot).ToList();
         onDisk.AddRange(curatedExtra.Where(m => !onDisk.Contains(m, StringComparer.OrdinalIgnoreCase)));
+        var modMaps = new HashSet<string>(mods?.SelectMany(m => m.Maps) ?? Array.Empty<string>(),
+            StringComparer.OrdinalIgnoreCase);
+        modMaps.ExceptWith(onDisk);
         if (mods is not null)
             onDisk.AddRange(mods.SelectMany(m => m.Maps).Distinct(StringComparer.OrdinalIgnoreCase)
                 .Where(m => !onDisk.Contains(m, StringComparer.OrdinalIgnoreCase)).ToList());
@@ -491,6 +509,7 @@ public static class PlaylistCatalogLoader
             Modes = modes,
             HostPlaylists = host,
             SoloPinnedMaps = SoloPinnedMapsOf(modes),
+            ModMaps = modMaps,
         };
 
         catalog.Families = BuildFamilies(catalog);
@@ -503,9 +522,11 @@ public static class PlaylistCatalogLoader
     /// <summary>
     /// Adds each enabled mod's playlists the way the game merges them: only
     /// playlists whose for_mod names that mod, never one that replaces a base or
-    /// another mod's playlist, and only the maps the mod declares. Every playlist
-    /// a mod adds is its own mode in the custom group; one map means the mode is
-    /// that map. Returns stem -> display name from each playlist's map_name.
+    /// another mod's playlist, and only the maps the mod declares. A playlist that
+    /// names a base mode in r5f_mode_family adds its map to that mode, and a
+    /// one-map playlist that only inherits Free Roam adds its map there. Every
+    /// other playlist is its own mode in the custom group; one map means the mode
+    /// is that map. Returns stem -> display name.
     /// </summary>
     // The engine keeps playlist names in 32-byte buffers and skips longer mod entries.
     public const int MaxModPlaylistIdLength = 31;
@@ -524,6 +545,15 @@ public static class PlaylistCatalogLoader
         var mapNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (mods is null)
             return mapNames;
+
+        var baseModes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in entries.Values.Where(e => e.IsMode))
+            baseModes.TryAdd(FamilyKey(e), e.GroupRaw);
+        var freeRoam = entries.TryGetValue(PlaylistCatalog.FreeRoamPlaylist, out var roam) && roam.IsMode
+            ? FamilyKey(roam)
+            : null;
+        // The title a mod gives its map ("Halo 3: The Pit") says more than map_name ("The Pit").
+        var mapTitles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var mod in mods)
         {
@@ -554,12 +584,31 @@ public static class PlaylistCatalogLoader
 
                 b.IsMode = true;
                 b.IsOverlay = false;
-                b.GroupRaw = ModeGroups.Custom;
-                // Namespaced so a mod family can never join a base family.
-                b.FamilyRaw = mod.Id + "/" + (string.IsNullOrWhiteSpace(b.FamilyRaw) ? b.Id : NormalizeLiteral(b.FamilyRaw));
-                // Mods name their modes the way they should read.
-                if (string.IsNullOrWhiteSpace(b.FamilyTitleRaw))
-                    b.FamilyTitleRaw = !string.IsNullOrWhiteSpace(b.TitleRaw) ? b.TitleRaw : b.NameKey;
+                var family = NormalizeLiteral(b.FamilyRaw);
+                var inFreeRoam = family.Length == 0 && b.Maps.Count == 1 && freeRoam is not null &&
+                    string.Equals(NormalizeLiteral(b.Inherit), PlaylistCatalog.FreeRoamPlaylist, StringComparison.OrdinalIgnoreCase);
+                if (inFreeRoam)
+                    family = freeRoam!;
+                if (family.Length > 0 && baseModes.TryGetValue(family, out var baseGroup))
+                {
+                    // The base mode keeps its own title, icon and text; the mod only adds maps.
+                    b.IsModMap = true;
+                    b.GroupRaw = baseGroup;
+                    b.FamilyRaw = family;
+                    b.FamilyTitleRaw = b.FamilyBlurbRaw = b.IconRaw = b.MapTitleRaw = null;
+                    var title = NormalizeLiteral(b.TitleRaw);
+                    if (inFreeRoam && title.Length > 0 && !title.StartsWith('#'))
+                        mapTitles.TryAdd(b.Maps.Min!, title);
+                }
+                else
+                {
+                    b.GroupRaw = ModeGroups.Custom;
+                    // Namespaced so two mods cannot share a family by accident.
+                    b.FamilyRaw = mod.Id + "/" + (family.Length == 0 ? b.Id : family);
+                    // Mods name their modes the way they should read.
+                    if (string.IsNullOrWhiteSpace(b.FamilyTitleRaw))
+                        b.FamilyTitleRaw = !string.IsNullOrWhiteSpace(b.TitleRaw) ? b.TitleRaw : b.NameKey;
+                }
                 if (b.Maps.Count == 1 && string.IsNullOrWhiteSpace(b.PinnedMapRaw))
                     b.PinnedMapRaw = b.Maps.Min;
 
@@ -574,7 +623,15 @@ public static class PlaylistCatalogLoader
             }
         }
 
+        foreach (var kv in mapTitles)
+            mapNames[kv.Key] = kv.Value;
         return mapNames;
+    }
+
+    private static string FamilyKey(PlaylistEntryBuilder b)
+    {
+        var family = NormalizeLiteral(b.FamilyRaw);
+        return family.Length > 0 ? family : b.Id;
     }
 
     private static string ForMod(PlaylistEntryBuilder b) =>
@@ -619,11 +676,12 @@ public static class PlaylistCatalogLoader
     }
 
     /// <summary>Pinned maps belonging to a mode that is alone in its family.
-    /// Training courses are excluded: they pin a shared map that stays a normal choice.</summary>
+    /// Training courses are excluded: they pin a shared map that stays a normal choice.
+    /// So are mod modes: their maps stay open to Free Roam.</summary>
     private static HashSet<string> SoloPinnedMapsOf(IReadOnlyList<PlaylistEntry> modes)
     {
         var perFamily = modes
-            .Where(e => e.Group != ModeGroups.Training)
+            .Where(e => e.Group != ModeGroups.Training && e.Group != ModeGroups.Custom)
             .GroupBy(FamilyKey, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Count() == 1)
             .SelectMany(g => g)
@@ -648,31 +706,45 @@ public static class PlaylistCatalogLoader
         foreach (var grouped in catalog.Modes.GroupBy(FamilyKey, StringComparer.OrdinalIgnoreCase))
         {
             var members = grouped
-                .OrderBy(e => e.FamilyOrder != 0 ? e.FamilyOrder : e.ModeOrder)
+                .OrderBy(e => e.IsModMap)
+                .ThenBy(e => e.FamilyOrder != 0 ? e.FamilyOrder : e.ModeOrder)
                 .ThenBy(e => e.ModeOrder)
                 .ThenBy(e => e.Title, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             var head = members[0];
             var variants = new List<ModeVariant>();
+            var modVariants = new List<ModeVariant>();
             var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // A mod's own playlist runs its map; the base playlist only covers maps without one.
+            var modOwned = members.Where(m => m.IsModMap)
+                .SelectMany(m => m.Maps)
+                .Where(catalog.ModMaps.Contains)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var member in members)
             {
                 foreach (var stem in catalog.MapChoicesForMode(member.Id))
                 {
+                    if (!member.IsModMap && modOwned.Contains(stem))
+                        continue;
                     if (!claimed.Add(stem))
                         continue;
-                    variants.Add(new ModeVariant
+                    var isMod = head.Group != ModeGroups.Custom && catalog.ModMaps.Contains(stem);
+                    (isMod ? modVariants : variants).Add(new ModeVariant
                     {
                         PlaylistId = member.Id,
                         MapStem = stem,
                         // Only meaningful when the member IS the map; a member that
                         // offers a whole map list has one title and many maps.
                         MapTitle = members.Count > 1 ? member.MapTitle : string.Empty,
+                        IsMod = isMod,
                     });
                 }
             }
+            variants.AddRange(modVariants.OrderBy(
+                v => catalog.MapNames.TryGetValue(v.MapStem, out var n) ? n : v.MapStem,
+                StringComparer.OrdinalIgnoreCase));
 
             if (variants.Count == 0)
                 continue;
@@ -691,7 +763,8 @@ public static class PlaylistCatalogLoader
                 Icon = FirstNonEmpty(members.Select(m => m.Icon)) ?? grouped.Key,
                 Blurb = FirstNonEmpty(members.Select(m => m.FamilyBlurb))
                         ?? FirstNonEmpty(members.Select(m => m.Blurb)) ?? string.Empty,
-                Order = members.Select(m => m.FamilyOrder != 0 ? m.FamilyOrder : m.ModeOrder)
+                Order = members.Where(m => m.IsModMap == head.IsModMap)
+                               .Select(m => m.FamilyOrder != 0 ? m.FamilyOrder : m.ModeOrder)
                                .DefaultIfEmpty(0).Min(),
                 Variants = variants,
             });
@@ -1081,6 +1154,7 @@ public static class PlaylistCatalogLoader
         public string? IconRaw { get; set; }
         public string? FamilyBlurbRaw { get; set; }
         public int FamilyOrder { get; set; }
+        public bool IsModMap { get; set; }
 
         /// <summary>Every var of the own vars block, in file order.</summary>
         public List<KeyValuePair<string, string>> OwnVars { get; } = new();
@@ -1136,11 +1210,15 @@ public static class PlaylistCatalogLoader
                     ? locFam + " - " + mapTitle
                     : locFam;
             }
-            if (uiTitle is not null)
-                title = uiTitle;
-            blurb = UiGet(uiLoc, "mode_blurb." + Id)
-                    ?? UiGet(uiLoc, "mode_blurb." + familyKey)
-                    ?? blurb;
+            // A mod map keeps the name and text its author wrote.
+            if (!IsModMap)
+            {
+                if (uiTitle is not null)
+                    title = uiTitle;
+                blurb = UiGet(uiLoc, "mode_blurb." + Id)
+                        ?? UiGet(uiLoc, "mode_blurb." + familyKey)
+                        ?? blurb;
+            }
 
             var displayLabel = !string.IsNullOrWhiteSpace(title) ? title : label;
             var display = string.Equals(displayLabel, Id, StringComparison.OrdinalIgnoreCase)
@@ -1167,6 +1245,7 @@ public static class PlaylistCatalogLoader
                 Icon = NormalizeLiteral(IconRaw),
                 FamilyBlurb = familyBlurb,
                 Settings = ResolveSettings(this, all),
+                IsModMap = IsModMap,
             };
         }
     }

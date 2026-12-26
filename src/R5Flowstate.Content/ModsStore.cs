@@ -11,6 +11,7 @@ public static class ModsStore
     public const string ModListFileName = "mods.vdf";
     public const string RequiredModsFileName = "required_mods.vdf";
     public const string AllowedModsFileName = "allowed_mods.vdf";
+    public const string PausedModsFileName = "paused_mods.vdf";
     public const string ModSettingsFileName = "mod.vdf";
 
     // Engine MOD_MAX_MANIFEST_BYTES.
@@ -351,6 +352,52 @@ public static class ModsStore
 
             if (!seen)
                 next.Add((id, enabled));
+            return next;
+        });
+    }
+
+    /// <summary>Mods <see cref="PauseAll"/> turned off that are still installed and still off.</summary>
+    public static IReadOnlyList<InstalledMod> PausedMods(string installPath)
+    {
+        var paused = ReadNamedList(installPath, PausedModsFileName)
+            .Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return paused.Count == 0
+            ? []
+            : Discover(installPath).Where(m => !m.Enabled && paused.Contains(m.Id)).ToList();
+    }
+
+    /// <summary>
+    /// Turns every enabled mod off and remembers which they were. The record is written first,
+    /// so a crash in between never loses the player's set. Returns the mods it changed.
+    /// </summary>
+    public static IReadOnlyList<InstalledMod> PauseAll(string installPath)
+    {
+        // Discover also reports a mod missing from mods.vdf as enabled, as the engine treats it.
+        var on = Discover(installPath).Where(m => m.Enabled && ModId.IsValid(m.Id)).ToList();
+        if (on.Count == 0)
+            return on;
+        WriteNamedList(installPath, PausedModsFileName, "PausedMods", on.Select(m => (m.Id, true)));
+        SetEnabledMany(installPath, on, enabled: false);
+        return on;
+    }
+
+    /// <summary>Turns the paused mods back on; ones the player already changed or removed are left alone.</summary>
+    public static IReadOnlyList<InstalledMod> ResumeAll(string installPath)
+    {
+        var off = PausedMods(installPath);
+        if (off.Count > 0)
+            SetEnabledMany(installPath, off, enabled: true);
+        WriteNamedList(installPath, PausedModsFileName, "PausedMods", []);
+        return off;
+    }
+
+    static void SetEnabledMany(string installPath, IReadOnlyList<InstalledMod> mods, bool enabled)
+    {
+        var ids = mods.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        MutateModList(installPath, current =>
+        {
+            var next = current.Select(r => ids.Remove(r.Id) ? (r.Id, enabled) : r).ToList();
+            next.AddRange(mods.Where(m => ids.Contains(m.Id)).Select(m => (m.Id, enabled)));
             return next;
         });
     }

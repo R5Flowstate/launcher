@@ -298,7 +298,7 @@ public partial class MainWindow : Window
             ApplyPasswordProtectVisibility();
             _suppressArgsPersist = false;
 
-            ApplyShellMode(simple: _settings.SimpleMode, persist: false);
+            ApplyShellMode(_settings.ShellMode, persist: false);
 
             TxtLog.Text = $"[{DateTime.Now:HH:mm:ss}] R5Flowstate Shell — LOCAL testing only.{Environment.NewLine}";
             if (Application.Current is App a && !string.IsNullOrWhiteSpace(a.CliInstallRoot))
@@ -722,15 +722,25 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Startup guard: no game at the saved path means the last folder change
-    /// landed somewhere empty, so fall back to the folder that had one instead
-    /// of opening first-run setup over a live install.
+    /// landed somewhere empty, so fall back to a folder that has the same game
+    /// instead of opening first-run setup over a live install. It never crosses
+    /// seasons: a missing R5F 2.1 opens its own install screen, not Season 21.
     /// </summary>
     bool RecoverInstallPathIfStranded()
     {
-        var previous = _settings.PreviousInstallPath;
-        if (string.IsNullOrWhiteSpace(previous) ||
-            string.Equals(previous, _settings.InstallPath, StringComparison.OrdinalIgnoreCase) ||
-            NeedsSetup(previous))
+        // A folder named on the command line is meant, empty or not.
+        if (Application.Current is App { CliInstallRoot.Length: > 0 })
+            return false;
+
+        var want = _settings.SetupBuild;
+        var previous = new[]
+            {
+                want == GameBuild.S30 ? _settings.S30InstallPath : _settings.S21InstallPath,
+                _settings.PreviousInstallPath,
+            }
+            .FirstOrDefault(p => !string.Equals(p, _settings.InstallPath, StringComparison.OrdinalIgnoreCase)
+                                 && IsBuildFolder(p, want) && !NeedsSetup(p!));
+        if (previous is null)
             return false;
 
         Log($"Install path '{_settings.InstallPath}' has no game - restoring '{previous}'.");
@@ -1054,6 +1064,8 @@ public partial class MainWindow : Window
     void BindLauncherVersion()
     {
         var label = "v" + LauncherVersion.Display;
+        if (GameBuilds.InstalledRelease(_settings.InstallPath) is { } release)
+            label += " | R5F " + release;
         if (TxtSimpleVersion is not null)
             TxtSimpleVersion.Text = label;
         if (TxtAboutVersion is not null)
@@ -1224,6 +1236,8 @@ public partial class MainWindow : Window
             !string.Equals(_settings.NotesSeenStamp, stamp, StringComparison.Ordinal);
         if (DotNotesUnread is not null)
             DotNotesUnread.Visibility = unread ? Visibility.Visible : Visibility.Collapsed;
+        if (DotFooterNotesUnread is not null)
+            DotFooterNotesUnread.Visibility = unread ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -1814,6 +1828,9 @@ public partial class MainWindow : Window
 
         _contentRestore = restoreOfficial;
         _contentRepair = !restoreOfficial;
+        _installCts?.Dispose();
+        _installCts = new CancellationTokenSource();
+        _installRun = new InstallRunControl();
         _installBusy = true;
         SetInstallButtonsEnabled(false);
         RefreshSimplePlayButton();
@@ -1841,6 +1858,8 @@ public partial class MainWindow : Window
                     installPath,
                     fetcher: null,
                     progress: progress,
+                    cancel: _installCts.Token,
+                    runControl: _installRun,
                     decideOverlay: null,
                     allowContent: gate.Content,
                     allowPlatform: gate.Platform,
@@ -1865,6 +1884,8 @@ public partial class MainWindow : Window
                     autoRepairCorrupt: true,
                     autoApplyUpdates: resumeIncomplete,
                     progress: progress,
+                    cancel: _installCts.Token,
+                    runControl: _installRun,
                     decideOverlay: DecideOverlayEdits,
                     allowContent: gate.Content,
                     allowPlatform: gate.Platform,
@@ -1906,12 +1927,19 @@ public partial class MainWindow : Window
                 SetSimpleStatus(MissingFilesStatus(health));
             }
         }
+        catch (OperationCanceledException)
+        {
+            Log((restoreOfficial ? "Restore official" : "Download missing") + " cancelled.");
+            TxtInstallStatus.Text = Loc.Get("status_cancelled");
+            UpdateStatus(Loc.Get("status_content_cancelled"));
+            SetSimpleError(Loc.Get("status_cancelled"));
+        }
         catch (Exception ex)
         {
             Log((restoreOfficial ? "Restore official" : "Download missing") + " error: " + ex.Message);
             TxtInstallStatus.Text = Loc.Format("status_error", ex.Message);
             SetError(ex.Message);
-            SetSimpleStatus(Loc.Get("status_check_failed"));
+            SetSimpleError(Loc.Get("status_check_failed"));
         }
         finally
         {
@@ -1959,7 +1987,7 @@ public partial class MainWindow : Window
         {
             if (_settings.SimpleMode)
             {
-                SetSimpleStatus(Loc.Get("status_catalog_missing"));
+                SetSimpleError(Loc.Get("status_catalog_missing"));
                 return;
             }
             MessageBox.Show(this,
@@ -1971,14 +1999,14 @@ public partial class MainWindow : Window
         var gate = await RefreshDownloadGateAsync().ConfigureAwait(true);
         if (!gate.AnyLane)
         {
-            SetSimpleStatus(Loc.Get("status_downloads_off"));
+            SetSimpleError(Loc.Get("status_downloads_off"));
             MessageBox.Show(this, Loc.Get("msg_downloads_off"), Loc.Get("title_content"),
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (!gate.Content && NeedsSetup(installPath))
         {
-            SetSimpleStatus(Loc.Get("status_downloads_off"));
+            SetSimpleError(Loc.Get("status_downloads_off"));
             MessageBox.Show(this, Loc.Get("msg_downloads_off_content"), Loc.Get("title_content"),
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -1995,6 +2023,7 @@ public partial class MainWindow : Window
         _installRun = new InstallRunControl();
         _contentRepair = false;
         _contentRestore = false;
+        _contentUpdate = !NeedsSetup(installPath);
         _installBusy = true;
         SetInstallButtonsEnabled(false);
         RefreshSimplePlayButton();
@@ -2032,7 +2061,7 @@ public partial class MainWindow : Window
                 Log($"Content install incomplete: {err}");
                 TxtInstallStatus.Text = Loc.Format("status_failed", err);
                 UpdateStatus(Loc.Get("status_content_failed"));
-                SetSimpleStatus(Loc.Get("status_install_incomplete"));
+                SetSimpleError(Loc.Get("status_install_incomplete"));
             }
             else
             {
@@ -2055,14 +2084,14 @@ public partial class MainWindow : Window
             Log("Content install cancelled.");
             TxtInstallStatus.Text = Loc.Get("status_cancelled");
             UpdateStatus(Loc.Get("status_content_cancelled"));
-            SetSimpleStatus(Loc.Get("status_download_cancelled"));
+            SetSimpleError(Loc.Get("status_download_cancelled"));
         }
         catch (Exception ex)
         {
             Log("Content install error: " + ex.Message);
             TxtInstallStatus.Text = Loc.Format("status_error", ex.Message);
             SetError(ex.Message);
-            SetSimpleStatus(Loc.Get("status_install_failed"));
+            SetSimpleError(Loc.Get("status_install_failed"));
             if (!_settings.SimpleMode)
             {
                 MessageBox.Show(this, Loc.Format("msg_content_failed", ex.Message), Loc.Get("title_app"),
@@ -2121,6 +2150,7 @@ public partial class MainWindow : Window
                         };
         }
 
+        BindLauncherVersion();
         RefreshHdTextures();
         RefreshSimplePlayButton(health);
         MaybeAnnounceHdTextures();
@@ -2621,7 +2651,7 @@ public partial class MainWindow : Window
             if (!dediResult.Ok || dediResult.Process is null)
             {
                 if (simple)
-                    SetSimpleStatus(Loc.Get("status_server_failed"));
+                    SetSimpleError(Loc.Get("status_server_failed"));
                 else
                     SetError(dediResult.Error ?? "dedi spawn failed");
                 return;
@@ -2714,7 +2744,7 @@ public partial class MainWindow : Window
             if (!clientResult.Ok)
             {
                 if (simple)
-                    SetSimpleStatus(Loc.Get("status_client_failed_dedi_ok"));
+                    SetSimpleError(Loc.Get("status_client_failed_dedi_ok"));
                 else
                     SetError("client spawn failed — dedi left running: " + (clientResult.Error ?? "unknown"));
                 return;
@@ -2740,7 +2770,7 @@ public partial class MainWindow : Window
             Log("Play failed: " + ex.Message);
             if (simple)
             {
-                SetSimpleStatus(Loc.Get("status_generic_error"));
+                SetSimpleError(Loc.Get("status_generic_error"));
             }
             else
             {
@@ -4181,7 +4211,7 @@ public partial class MainWindow : Window
         if (fault == HostedServerFault.ClientLost)
         {
             Log("Play Local: client dropped, server still answers, left it running.");
-            SetSimpleStatus(Loc.Get(statusKey));
+            SetSimpleError(Loc.Get(statusKey));
             _handlingServerCrash = false;
             _pendingCrashExcerpt = null;
             _pendingClientMessage = null;
@@ -4197,7 +4227,7 @@ public partial class MainWindow : Window
             DropLocalRcon();
             Log("Play Local: server " + (fault == HostedServerFault.Hung ? "hang" : "crash")
                 + ", warned, killed dedi " + n + ".");
-            SetSimpleStatus(clientWasUp
+            SetSimpleError(clientWasUp
                 ? Loc.Get(CanReuseLocalClient(root) ? "status_crash_rehost" : "status_crash_client_running")
                 : Loc.Get(statusKey));
             _handlingServerCrash = false;
@@ -4363,11 +4393,14 @@ public partial class MainWindow : Window
     private void OnOpenKofi(object sender, RoutedEventArgs e) =>
         OpenExternal(ProductConstants.KofiUrl);
 
-    private void ApplyShellMode(bool simple, bool persist)
+    private void ApplyShellMode(LauncherLayout mode, bool persist)
     {
-        _settings.SimpleMode = simple;
+        _settings.ShellMode = mode;
         SyncSimpleLaunchOptions();
-        ApplySimpleTab(simple ? SimpleTab.Play : SimpleTab.Advanced);
+        ApplyBasicChrome();
+        PaintLayoutSegments();
+        ShowSimpleSetupLayout(PanelSimpleSetup?.Visibility == Visibility.Visible);
+        ApplySimpleTab(mode == LauncherLayout.Advanced ? SimpleTab.Advanced : SimpleTab.Play);
 
         if (persist && IsLoaded)
         {
@@ -4424,6 +4457,11 @@ public partial class MainWindow : Window
         _modeView.Filter = ModeMatches;
         ListModes.ItemsSource = null;
         ListModes.ItemsSource = _modeView;
+        if (ListBasicModes is not null)
+        {
+            ListBasicModes.ItemsSource = null;
+            ListBasicModes.ItemsSource = _modeCards;
+        }
         RefreshPlaylistSearchEmpty();
 
         if (_modeCards.Count == 0)
@@ -4557,7 +4595,7 @@ public partial class MainWindow : Window
                 _ = RunInstallAsync(InstallMode.Full);
                 break;
             case SimplePlayKind.SwitchAdvanced:
-                ApplyShellMode(simple: false, persist: true);
+                ApplyShellMode(LauncherLayout.Advanced, persist: true);
                 break;
             case SimplePlayKind.Installing:
                 break;
@@ -4669,10 +4707,9 @@ public partial class MainWindow : Window
         {
             _simplePlayKind = SimplePlayKind.RestartClient;
             PaintPlayButton(Loc.Get("restart_game_action"), enabled: !_restartClientBusy, stop: false);
-            if (BtnPlay is not null)
-                BtnPlay.ToolTip = _settings.UseDx12
-                    ? Loc.Get("tip_restart_game_dx12")
-                    : Loc.Get("tip_restart_game_dx11");
+            SetPlayToolTip(_settings.UseDx12
+                ? Loc.Get("tip_restart_game_dx12")
+                : Loc.Get("tip_restart_game_dx11"));
             return;
         }
 
@@ -4680,8 +4717,7 @@ public partial class MainWindow : Window
         {
             _simplePlayKind = SimplePlayKind.ChangeMap;
             PaintPlayButton(ChangeActionCaption(), enabled: !_changeMapBusy, stop: false);
-            if (BtnPlay is not null)
-                BtnPlay.ToolTip = ChangeActionTip();
+            SetPlayToolTip(ChangeActionTip());
             return;
         }
 
@@ -4689,8 +4725,7 @@ public partial class MainWindow : Window
         {
             _simplePlayKind = SimplePlayKind.Disconnect;
             PaintPlayButton(Loc.Get("disconnect_action"), enabled: !_steerBusy, stop: false);
-            if (BtnPlay is not null)
-                BtnPlay.ToolTip = Loc.Format("tip_disconnect_from", _joinedServer.Name);
+            SetPlayToolTip(Loc.Format("tip_disconnect_from", _joinedServer.Name));
             return;
         }
 
@@ -4698,15 +4733,21 @@ public partial class MainWindow : Window
         {
             _simplePlayKind = SimplePlayKind.Rehost;
             PaintPlayButton(Loc.Get("play"), enabled: true, stop: false);
-            if (BtnPlay is not null)
-                BtnPlay.ToolTip = Loc.Get("tip_rehost");
+            SetPlayToolTip(Loc.Get("tip_rehost"));
             return;
         }
 
         _simplePlayKind = SimplePlayKind.Stop;
         PaintPlayButton(Loc.Get("stop"), enabled: true, stop: true);
+        SetPlayToolTip(Loc.Get("tip_stop"));
+    }
+
+    private void SetPlayToolTip(string? tip)
+    {
         if (BtnPlay is not null)
-            BtnPlay.ToolTip = Loc.Get("tip_stop");
+            BtnPlay.ToolTip = tip;
+        if (BtnBasicPlay is not null)
+            BtnBasicPlay.ToolTip = tip;
     }
 
     /// <summary>
@@ -4756,7 +4797,7 @@ public partial class MainWindow : Window
                         _contentRestore ? "restoring"
                         : _contentRepair ? "repairing"
                         : "installing"), enabled: false, stop: false);
-                    ShowSimpleSetupLayout(!confirmed || _contentRepair || _contentRestore);
+                    ShowSimpleSetupLayout(true);
                 }
                 else if (_quickPlayBusy && (_hostedLocalMatch ||
                     ProcessSpawner.IsRoleAlive(LaunchRole.Dedicated, root)))
@@ -4787,7 +4828,7 @@ public partial class MainWindow : Window
                 PaintInstallControls();
                 ApplyInstallDiskStatus();
                 if (repair && !_installDiskBlocked)
-                    SetSimpleStatus(MissingFilesStatus(health));
+                    SetStandingStatus(MissingFilesStatus(health));
                 return;
             }
 
@@ -4819,18 +4860,18 @@ public partial class MainWindow : Window
                     if (_installDiskBlocked)
                         ApplyInstallDiskStatus();
                     else
-                        SetSimpleStatus(Loc.Get("status_update_available"));
+                        SetStandingStatus(Loc.Get("status_update_available"));
                     return;
                 }
 
                 if (health.NeedsUpdate)
-                    SetSimpleStatus(Loc.Get("status_play_downloads_off"));
+                    SetStandingStatus(Loc.Get("status_play_downloads_off"));
 
                 if (health.NeedsVerify)
                 {
                     _simplePlayKind = SimplePlayKind.Verify;
                     PaintPlayButton(Loc.Get("verify_action"), enabled: true, stop: false);
-                    SetSimpleStatus(Loc.Get("status_files_need_verify"));
+                    SetStandingStatus(Loc.Get("status_files_need_verify"));
                     return;
                 }
 
@@ -4840,7 +4881,7 @@ public partial class MainWindow : Window
                     _simplePlayKind = repair ? SimplePlayKind.Repair : SimplePlayKind.Install;
                     PaintPlayButton(Loc.Get(repair ? "repair_action" : "install"), enabled: true, stop: false);
                     if (repair)
-                        SetSimpleStatus(MissingFilesStatus(health));
+                        SetStandingStatus(MissingFilesStatus(health));
                     return;
                 }
             }
@@ -4849,7 +4890,7 @@ public partial class MainWindow : Window
             PaintPlayButton(Loc.Get("play"), enabled: _selectedMode is not null, stop: false);
             BtnPlay.Visibility = _simpleTab == SimpleTab.Play ? Visibility.Visible : Visibility.Collapsed;
             if (health.HasOverlayEdits)
-                SetSimpleStatus(Loc.Format("status_scripts_differ", health.OverlayEditCount));
+                SetStandingStatus(Loc.Format("status_scripts_differ", health.OverlayEditCount));
             else
                 SyncReadyFooter();
         }
@@ -4883,30 +4924,38 @@ public partial class MainWindow : Window
         _lastPlayStop = stop;
         _lastPaintKind = _simplePlayKind;
 
+        var playTip = _simplePlayKind switch
+        {
+            SimplePlayKind.Repair => Loc.Get("tip_download_missing"),
+            SimplePlayKind.Verify => Loc.Get("tip_check_files"),
+            _ => null,
+        };
+        var playStyleKey = _simplePlayKind switch
+        {
+            SimplePlayKind.ChangeMap or SimplePlayKind.Rehost => "PlayBarChangeSplit",
+            SimplePlayKind.RestartClient => "PlayBarRestart",
+            SimplePlayKind.Disconnect => "PlayBarDisconnect",
+            SimplePlayKind.Update => "PlayBarUpdate",
+            _ => stop ? "PlayBarDanger" : "PlayBarButton",
+        };
+        void PaintBigPlay(Button? button)
+        {
+            if (button is null)
+                return;
+            button.Content = caption;
+            button.IsEnabled = enabled;
+            button.ToolTip = playTip;
+            if (button.TryFindResource(playStyleKey) is Style style)
+                button.Style = style;
+            if (_simplePlayKind is SimplePlayKind.ChangeMap or SimplePlayKind.Rehost)
+                button.Content = ChangeWithStopContent(caption);
+        }
         if (BtnPlay is not null)
         {
-            BtnPlay.Content = caption;
-            BtnPlay.IsEnabled = enabled;
             BtnPlay.Visibility = Visibility.Visible;
-            BtnPlay.ToolTip = _simplePlayKind switch
-            {
-                SimplePlayKind.Repair => Loc.Get("tip_download_missing"),
-                SimplePlayKind.Verify => Loc.Get("tip_check_files"),
-                _ => null,
-            };
-            var styleKey = _simplePlayKind switch
-            {
-                SimplePlayKind.ChangeMap or SimplePlayKind.Rehost => "PlayBarChangeSplit",
-                SimplePlayKind.RestartClient => "PlayBarRestart",
-                SimplePlayKind.Disconnect => "PlayBarDisconnect",
-                SimplePlayKind.Update => "PlayBarUpdate",
-                _ => stop ? "PlayBarDanger" : "PlayBarButton",
-            };
-            if (BtnPlay.TryFindResource(styleKey) is Style style)
-                BtnPlay.Style = style;
-            if (_simplePlayKind is SimplePlayKind.ChangeMap or SimplePlayKind.Rehost)
-                BtnPlay.Content = ChangeWithStopContent(caption);
+            PaintBigPlay(BtnPlay);
         }
+        PaintBigPlay(BtnBasicPlay);
 
         PaintConsoleActionButton(caption, enabled);
         PaintAdvancedClientButton();
@@ -5065,6 +5114,7 @@ public partial class MainWindow : Window
             TxtSimpleSetupTitle.Text = busy
                 ? Loc.Get(_contentRestore ? "restoring_the_game"
                     : _contentRepair ? "repairing_the_game"
+                    : _contentUpdate ? "updating_the_game"
                     : "installing_the_game")
                 : _verifyBusy ? Loc.Get("checking_the_game")
                 : Loc.Get(_simplePlayKind == SimplePlayKind.Repair ? "repair_the_game"
@@ -5379,7 +5429,7 @@ public partial class MainWindow : Window
                 if (!ProcessSpawner.IsRoleAlive(LaunchRole.Client, root))
                 {
                     Log("Restart game: rejoin did not bring the client back");
-                    SetSimpleStatus(Loc.Get("status_restart_game_failed"));
+                    SetSimpleError(Loc.Get("status_restart_game_failed"));
                 }
                 return;
             }
@@ -5400,7 +5450,7 @@ public partial class MainWindow : Window
                 ArmHostedMatch();
             if (!result.Ok)
             {
-                SetSimpleStatus(Loc.Get("status_restart_game_failed"));
+                SetSimpleError(Loc.Get("status_restart_game_failed"));
                 SetError(result.Error ?? "client spawn failed");
                 return;
             }
@@ -5415,7 +5465,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Log("Restart game failed: " + ex.Message);
-            SetSimpleStatus(Loc.Get("status_restart_game_failed"));
+            SetSimpleError(Loc.Get("status_restart_game_failed"));
         }
         finally
         {
@@ -5639,9 +5689,56 @@ public partial class MainWindow : Window
             return;
         }
 
+        _footerHoldsError = false;
         if (TxtSimpleStatus is not null)
             TxtSimpleStatus.Text = text;
+        PaintFooter();
+    }
+
+    private bool _footerHoldsError;
+
+    /// <summary>A failure line. Standing lines do not replace it; the next thing the player does will.</summary>
+    private void SetSimpleError(string text)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(() => SetSimpleError(text));
+            return;
+        }
+
+        SetSimpleStatus(text);
+        _footerHoldsError = true;
         if (DotSimpleStatus is not null)
+            DotSimpleStatus.Fill = (Brush)FindResource("DangerLine");
+    }
+
+    /// <summary>What the install looks like right now. Repainted often, so it never covers a failure.</summary>
+    private void SetStandingStatus(string text)
+    {
+        if (!_footerHoldsError)
+            SetSimpleStatus(text);
+    }
+
+    /// <summary>"6 servers, 12 players - message". The idle line is left out once there is a count to show.</summary>
+    private void PaintFooter()
+    {
+        if (TxtSimpleStatus is null || TxtFooterOnline is null || BtnFooterOnline is null)
+            return;
+
+        var text = TxtSimpleStatus.Text;
+        var message = text.Length > 0 && !string.Equals(text, Loc.Get("ready_to_play"), StringComparison.Ordinal);
+        if (_onlineCount is { } online)
+        {
+            TxtFooterOnline.Text = Loc.Format("browser_count", online.Servers, online.Players)
+                + (message ? "  -  " : string.Empty);
+            BtnFooterOnline.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            BtnFooterOnline.Visibility = Visibility.Collapsed;
+        }
+        TxtSimpleStatus.Visibility = message || _onlineCount is null ? Visibility.Visible : Visibility.Collapsed;
+        if (DotSimpleStatus is not null && !_footerHoldsError)
             DotSimpleStatus.Fill = BrushForStatus(text);
     }
 
@@ -5754,10 +5851,13 @@ public partial class MainWindow : Window
 
     void ShowSimpleSetupLayout(bool setup)
     {
+        var basic = IsBasicLayout;
         if (PanelSimpleSetup is not null)
             PanelSimpleSetup.Visibility = setup ? Visibility.Visible : Visibility.Collapsed;
         if (PanelSimplePlay is not null)
-            PanelSimplePlay.Visibility = setup ? Visibility.Collapsed : Visibility.Visible;
+            PanelSimplePlay.Visibility = !setup && !basic ? Visibility.Visible : Visibility.Collapsed;
+        if (PanelBasicPlay is not null)
+            PanelBasicPlay.Visibility = !setup && basic ? Visibility.Visible : Visibility.Collapsed;
         if (BarSimplePlay is not null)
             BarSimplePlay.Visibility = setup ? Visibility.Collapsed : Visibility.Visible;
         if (BtnTabLocal is not null)
@@ -5782,6 +5882,8 @@ public partial class MainWindow : Window
     /// launch arguments, and Advanced launches it. Locked until the files exist.
     /// </summary>
     internal bool InstallGateLocked => NeedsSetup(ReadInstallPathBox());
+
+    private bool _contentUpdate;
 
     private bool _applyingGates;
 
@@ -5817,8 +5919,8 @@ public partial class MainWindow : Window
         if (!locked)
             return;
 
-        if (!_settings.SimpleMode)
-            ApplyShellMode(simple: true, persist: false);
+        if (_settings.ShellMode == LauncherLayout.Advanced)
+            ApplyShellMode(LauncherLayout.Simple, persist: false);
         if (_simpleTab is SimpleTab.Console or SimpleTab.Mods or SimpleTab.Plugins or SimpleTab.Replays or SimpleTab.Settings or SimpleTab.Servers)
             ApplySimpleTab(SimpleTab.Play);
     }
@@ -6168,7 +6270,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            SetSimpleStatus(Loc.Get("status_check_failed"));
+            SetSimpleError(Loc.Get("status_check_failed"));
             Log("Folder check failed: " + ex.Message);
         }
         finally
@@ -6343,6 +6445,9 @@ public partial class MainWindow : Window
         if (!uiDue)
             return;
         _progressLastUiUtc = now;
+        // Reports already on their way when Pause was pressed must not write "Downloading" over it.
+        if (_installBusy && _installRun?.IsPaused == true)
+            return;
 
         if (BarInstall is not null)
             BarInstall.Value = overallPct;
@@ -6700,7 +6805,7 @@ public partial class MainWindow : Window
         if (report.Failures.Count > 8)
             stuck += Environment.NewLine + "...";
 
-        SetSimpleStatus(Loc.Get("status_removed_partial"));
+        SetSimpleError(Loc.Get("status_removed_partial"));
         MessageBox.Show(
             this,
             Loc.Format("msg_remove_partial", report.FilesDeleted, report.Failures.Count) +

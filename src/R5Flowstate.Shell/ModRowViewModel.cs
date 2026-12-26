@@ -147,7 +147,7 @@ public sealed class ModRowViewModel : ModViewModelBase
     private ModPackage? _package;
     private string _latestVersion = string.Empty;
 
-    public ModRowViewModel(InstalledMod mod, bool verified = false, bool revoked = false)
+    public ModRowViewModel(InstalledMod mod, bool verified = false, bool revoked = false, bool community = false)
     {
         Mod = mod;
         FolderName = mod.FolderName;
@@ -167,6 +167,8 @@ public sealed class ModRowViewModel : ModViewModelBase
             badges.Add(new ModBadge(Loc.Get("mods_removed_by_review"), true));
         else if (verified)
             badges.Add(new ModBadge(Loc.Get("mods_badge_verified"), false));
+        else if (community)
+            badges.Add(new ModBadge(Loc.Get("mods_badge_community"), false));
         else
             badges.Add(new ModBadge(Loc.Get("mods_not_verified"), true));
         if (mod.Maps.Count > 0)

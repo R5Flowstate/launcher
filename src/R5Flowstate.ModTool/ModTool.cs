@@ -129,6 +129,11 @@ public static class ModTool
         {
             return Finish(stdout, root, false, "hash_mismatch", ex.Message, ExitRefused);
         }
+        catch (EngineModPackageException)
+        {
+            return Finish(stdout, root, false, EngineModPackageException.Code,
+                "This mod contains an engine mod that runs as a program on your PC. Install it from the launcher, then join again.", ExitRefused);
+        }
         catch (Exception ex) when (IsNetwork(ex))
         {
             return Finish(stdout, root, false, "network", ex.Message, ExitNetwork);
@@ -426,7 +431,7 @@ public static class ModTool
         }
 
         var curated = await LoadCuratedAsync(root, refresh).ConfigureAwait(false);
-        var catalog = CuratedCatalog.ToPackages(curated);
+        var catalog = CuratedCatalog.ToPackages(curated, build: GameBuilds.Detect(root));
         var byFull = Index(catalog);
         var selected = new List<(ModPackage Package, string? Version)>();
         foreach (var name in wanted)
@@ -474,6 +479,14 @@ public static class ModTool
             {
                 built.ErrorCode = "dependency_unverified";
                 built.ErrorMessage = "planned version is not on the reviewed list";
+                built.Exit = ExitRefused;
+                return built;
+            }
+
+            if (cv.Engine && action != "keep")
+            {
+                built.ErrorCode = EngineModPackageException.Code;
+                built.ErrorMessage = "This mod contains an engine mod that runs as a program on your PC. Install it from the launcher, then join again.";
                 built.Exit = ExitRefused;
                 return built;
             }

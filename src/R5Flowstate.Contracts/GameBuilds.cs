@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace R5Flowstate.Contracts;
 
 public enum GameBuild
@@ -27,6 +29,25 @@ public static class GameBuilds
         var dir = Path.Combine(installPath.Trim(), ProductConstants.ContentCacheDirName);
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, S30MarkerFile), string.Empty);
+    }
+
+    /// <summary>Game release of the files on disk ("2.2"), read off the client DLL; null when there is none.</summary>
+    public static string? InstalledRelease(string? installPath)
+    {
+        if (string.IsNullOrWhiteSpace(installPath))
+            return null;
+        try
+        {
+            var dll = Path.Combine(installPath.Trim(), IsS30(installPath) ? S30ClientWorkerDll : "client.dll");
+            if (!File.Exists(dll))
+                return null;
+            var v = FileVersionInfo.GetVersionInfo(dll);
+            return v.FileMajorPart > 0 ? $"{v.FileMajorPart}.{v.FileMinorPart}" : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     static bool HasS30Marker(string? installPath) =>

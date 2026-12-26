@@ -48,7 +48,7 @@ public sealed class HostMods : IDisposable
             // Display fields only; what may be installed comes from the curated list.
         }
 
-        _catalog = CuratedCatalog.ToPackages(_curated, listing);
+        _catalog = CuratedCatalog.ToPackages(_curated, listing, GameBuilds.Detect(_installPath));
         return _catalog;
     }
 

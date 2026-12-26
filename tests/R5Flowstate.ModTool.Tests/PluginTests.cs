@@ -106,6 +106,13 @@ public sealed class PluginTests : IDisposable
             Sha('a') + "\",\"artifact_size\":1234,\"source_sha256\":\"" + Sha('b') +
             "\",\"builders\":[\"builder-a\",\"builder-b\"],\"approved_by\":[\"reviewer1\"]}",
             text);
+
+        var v2 = Encoding.ASCII.GetString(Statement(api: 2, caps: new[] { "events", "files", "timers" }));
+        Assert.Equal(
+            "{\"v\":1,\"id\":\"chatfilter\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"server\",\"first_party\":false,\"api\":2,\"caps\":[\"events\",\"files\",\"timers\"],\"artifact_sha256\":\"" +
+            Sha('a') + "\",\"artifact_size\":4,\"source_sha256\":\"" + Sha('b') +
+            "\",\"builders\":[\"builder-a\",\"builder-b\"],\"approved_by\":[\"reviewer1\"]}",
+            v2);
     }
 
     [Fact]
@@ -150,8 +157,29 @@ public sealed class PluginTests : IDisposable
         var nine = Statement(caps: new[] { "log", "log", "log", "log", "log", "log", "log", "log", "log" });
         Assert.Equal("bad_statement", PluginStatement.Check(nine, Sign(nine), PlgKeys, null).Code);
 
-        var all = Statement(caps: PluginStatement.CapNames);
+        var thirteen = Statement(caps: new[]
+        {
+            "log", "log", "log", "log", "log", "log", "log", "log", "log", "log", "log", "log", "log",
+        });
+        Assert.Equal("bad_statement", PluginStatement.Check(thirteen, Sign(thirteen), PlgKeys, null).Code);
+
+        var all = Statement(api: 2, caps: PluginStatement.CapNames.Where(c => c != "http").ToArray());
         Assert.True(PluginStatement.Check(all, Sign(all), PlgKeys, null).Ok);
+
+        var http = Statement(api: 2, caps: new[] { "http" });
+        Assert.Equal("bad_statement", PluginStatement.Check(http, Sign(http), PlgKeys, null).Code);
+
+        var filesApi1 = Statement(api: 1, caps: new[] { "files" });
+        Assert.Equal("bad_statement", PluginStatement.Check(filesApi1, Sign(filesApi1), PlgKeys, null).Code);
+        var filesApi2 = Statement(api: 2, caps: new[] { "files" });
+        Assert.True(PluginStatement.Check(filesApi2, Sign(filesApi2), PlgKeys, null).Ok);
+        var timersApi1 = Statement(api: 1, caps: new[] { "timers" });
+        Assert.Equal("bad_statement", PluginStatement.Check(timersApi1, Sign(timersApi1), PlgKeys, null).Code);
+        var timersApi2 = Statement(api: 2, caps: new[] { "timers" });
+        Assert.True(PluginStatement.Check(timersApi2, Sign(timersApi2), PlgKeys, null).Ok);
+
+        var api3 = Statement(api: 3);
+        Assert.Equal("bad_statement", PluginStatement.Check(api3, Sign(api3), PlgKeys, null).Code);
 
         var nativeClient = Statement(tier: "native", realm: "client", firstParty: false, size: 8);
         Assert.Equal("bad_statement", PluginStatement.Check(nativeClient, Sign(nativeClient), PlgKeys, null).Code);
@@ -459,6 +487,7 @@ public sealed class PluginTests : IDisposable
         Assert.True(ModInstaller.IsShippableEntry("Cafe-ChatFilter/plugins/chatfilter/src/util/words.h"));
         Assert.True(ModInstaller.IsShippableEntry("plugins/chatfilter/plugin.json"));
         Assert.True(ModInstaller.IsShippableEntry("scripts/vscripts/foo.nut"));
+        Assert.True(ModInstaller.IsShippableEntry("media/ann_a__intro.bik"));
 
         Assert.False(ModInstaller.IsShippableEntry("src/chatfilter.c"));
         Assert.False(ModInstaller.IsShippableEntry("plugins/chatfilter/chatfilter.c"));

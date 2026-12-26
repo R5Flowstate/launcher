@@ -3,7 +3,11 @@ using System.IO;
 using System.Net.Http;
 using System.Windows.Media.Imaging;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats;
+using SixLabors.ImageSharp.Formats.Gif;
+using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.Formats.Png;
+using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.Processing;
 
 namespace R5Flowstate.Shell;
@@ -16,6 +20,16 @@ static class BlogImageLoader
 {
     const int MaxBytes = 8 * 1024 * 1024;
     const int MaxEdge = 1280;
+
+    /// <summary>Web formats only: the library's TIFF decoder has known memory bugs.</summary>
+    static readonly DecoderOptions s_decode = new()
+    {
+        Configuration = new Configuration(
+            new PngConfigurationModule(),
+            new JpegConfigurationModule(),
+            new WebpConfigurationModule(),
+            new GifConfigurationModule()),
+    };
 
     static readonly HttpClient s_http;
     static readonly ConcurrentDictionary<string, Task<BitmapImage?>> s_cache = new(StringComparer.Ordinal);
@@ -131,7 +145,7 @@ static class BlogImageLoader
 
     static byte[]? ToPng(byte[] raw)
     {
-        using var image = Image.Load(raw);
+        using var image = Image.Load(s_decode, raw);
         if (image.Width > MaxEdge || image.Height > MaxEdge)
         {
             image.Mutate(c => c.Resize(new ResizeOptions

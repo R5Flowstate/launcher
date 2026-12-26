@@ -22,7 +22,7 @@ public partial class MainWindow
 
     void WireShellChrome()
     {
-        foreach (var check in new[] { ChkSimpleCheats, ChkSimplePassword, ChkSimpleDeveloper })
+        foreach (var check in new[] { ChkSimpleCheats, ChkSimplePassword })
         {
             check.Checked += (_, _) => RefreshPlayPills();
             check.Unchecked += (_, _) => RefreshPlayPills();
@@ -35,6 +35,8 @@ public partial class MainWindow
 
         PanelNavTabs.SizeChanged += (_, _) => MoveNavIndicator(animate: false);
         BtnPlay.RenderTransform = _playScale;
+        if (BtnBasicPlay is not null)
+            BtnBasicPlay.RenderTransform = _playScale;
         BarMapStrip.SizeChanged += (_, _) =>
         {
             RefreshMapStrip();
@@ -74,6 +76,8 @@ public partial class MainWindow
 
         var previous = ImgLoadscreen.Source;
         ImgLoadscreen.Source = image;
+        if (ImgBasicHero is not null)
+            ImgBasicHero.Source = image;
         SetAmbientImage(image);
         if (image is null || previous is null)
             return;
@@ -201,7 +205,9 @@ public partial class MainWindow
 
     void OnPlayHover(object sender, MouseEventArgs e)
     {
-        var to = BtnPlay.IsMouseOver && BtnPlay.IsEnabled ? 1.04 : 1;
+        var hovered = (BtnPlay is not null && BtnPlay.IsMouseOver && BtnPlay.IsEnabled)
+                      || (BtnBasicPlay is not null && BtnBasicPlay.IsMouseOver && BtnBasicPlay.IsEnabled);
+        var to = hovered ? 1.04 : 1;
         var from = _playScale.ScaleX;
         var grow = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(110)) { EasingFunction = s_motionEase };
         _playScale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
@@ -264,7 +270,6 @@ public partial class MainWindow
         TxtPillServer.Text = EffectiveTickRate + " Hz";
         ChipCheats.Visibility = ChkSimpleCheats.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         ChipPassword.Visibility = ChkSimplePassword.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ChipDeveloper.Visibility = ChkSimpleDeveloper.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>A running session swaps the option pills for what is running; they only apply to the next start.</summary>
