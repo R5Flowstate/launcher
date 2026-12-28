@@ -3,6 +3,16 @@
   "kind": "notes",
   "entries": [
     {
+      "date": "27 Dec 2026",
+      "title": "Launcher 0.1.71",
+      "items": [
+        "Fix the launcher asking to repair game files after every match",
+        "Remove the 2 GB size limit on mods",
+        "Ask for permission before a mod runs its own code on your PC",
+        "Move the season choice from the Servers tab to Settings"
+      ]
+    },
+    {
       "date": "25 Dec 2026",
       "title": "Launcher 0.1.70",
       "items": [

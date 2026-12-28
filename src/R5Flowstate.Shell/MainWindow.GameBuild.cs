@@ -128,12 +128,6 @@ public partial class MainWindow
             radio.IsChecked = active == GameBuild.S30;
         _paintingBuild = false;
 
-        foreach (var (button, build) in new[] { (BtnServersS21, GameBuild.S21), (BtnServersS30, GameBuild.S30) })
-        {
-            button.Background = build == active ? (Brush)FindResource("PrimaryFill") : Brushes.Transparent;
-            button.Foreground = (Brush)FindResource(build == active ? "PrimaryText" : "TextMuted");
-        }
-
         // R5F 2.1 is the product; Season 21 appears in setup only on a machine that already has it.
         var s21Known = IsBuildFolder(_settings.S21InstallPath, GameBuild.S21) || IsBuildFolder(_settings.InstallPath, GameBuild.S21);
         RbSetupS21.Visibility = s21Known ? Visibility.Visible : Visibility.Collapsed;

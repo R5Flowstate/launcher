@@ -7,36 +7,11 @@ using R5Flowstate.Contracts;
 
 namespace R5Flowstate.Content;
 
-public sealed record ModPluginCapability(
-    [property: JsonPropertyName("id")] string Id,
-    [property: JsonPropertyName("version")] string Version,
-    [property: JsonPropertyName("tier")] string Tier,
-    [property: JsonPropertyName("realm")] string Realm,
-    [property: JsonPropertyName("caps")] IReadOnlyList<string> Caps,
-    [property: JsonPropertyName("hosts")] IReadOnlyList<string> Hosts);
-
-/// <summary>Validated <c>plugins/&lt;id&gt;/plugin.json</c> (API v1/v2 manifest rules).</summary>
-public sealed record PluginManifest(
-    string Id,
-    string Version,
-    string Tier,
-    string Realm,
-    int Api,
-    IReadOnlyList<string> Caps,
-    IReadOnlyList<string> Hosts);
-
-public static class PluginManifestReader
+/// <summary>Hosts a mod may contact, from mod.vdf HttpHosts.</summary>
+public static class ModHttpHosts
 {
-    public const int MaxManifestBytes = 8192;
-    public const int MaxCaps = 12;
     public const int MaxHosts = 8;
 
-    public static readonly string[] CapNames =
-    {
-        "log", "convars", "script", "events", "usercmd", "entities", "net", "storage", "files", "timers", "http",
-    };
-
-    static readonly string[] s_required = { "id", "version", "tier", "realm", "api", "caps" };
     static readonly Regex s_host = new(@"^[a-z0-9.-]{1,64}\z", RegexOptions.CultureInvariant);
 
     public static bool IsHost(string? host)
@@ -56,149 +31,9 @@ public static class PluginManifestReader
             return false;
         return !IPAddress.TryParse(host, out _);
     }
-
-    public static PluginManifest ParseFile(string path)
-    {
-        var info = new FileInfo(path);
-        if (!info.Exists)
-            throw new InvalidOperationException("plugin.json is missing");
-        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new InvalidOperationException("plugin.json is a reparse point");
-        if (info.Length <= 0 || info.Length > MaxManifestBytes)
-            throw new InvalidOperationException("plugin.json is empty or larger than " + MaxManifestBytes + " bytes");
-        var bytes = File.ReadAllBytes(path);
-        return Parse(bytes);
-    }
-
-    public static PluginManifest Parse(byte[] bytes)
-    {
-        JsonDocument doc;
-        try
-        {
-            doc = JsonDocument.Parse(bytes);
-        }
-        catch (JsonException)
-        {
-            throw new InvalidOperationException("plugin.json is not valid JSON");
-        }
-
-        using (doc)
-        {
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-                throw new InvalidOperationException("plugin.json must be a JSON object");
-
-            var props = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-            foreach (var prop in root.EnumerateObject())
-            {
-                if (prop.Name is not ("id" or "version" or "tier" or "realm" or "api" or "caps" or "hosts"))
-                    throw new InvalidOperationException("plugin.json has an unknown key '" + prop.Name + "'");
-                if (!props.TryAdd(prop.Name, prop.Value))
-                    throw new InvalidOperationException("plugin.json lists '" + prop.Name + "' twice");
-            }
-
-            foreach (var key in s_required)
-            {
-                if (!props.ContainsKey(key))
-                    throw new InvalidOperationException("plugin.json is missing '" + key + "'");
-            }
-
-            if (props.Count is not (6 or 7))
-                throw new InvalidOperationException("plugin.json must have 6 or 7 keys");
-
-            var id = Str(props, "id");
-            var version = Str(props, "version");
-            var tier = Str(props, "tier");
-            var realm = Str(props, "realm");
-            var apiEl = props["api"];
-            if (apiEl.ValueKind != JsonValueKind.Number || !apiEl.TryGetInt32(out var api))
-                throw new InvalidOperationException("plugin.json 'api' must be an integer");
-
-            if (!PluginStatement.IsId(id))
-                throw new InvalidOperationException("plugin.json 'id' is malformed");
-            if (!PluginStatement.IsVersion(version))
-                throw new InvalidOperationException("plugin.json 'version' is malformed");
-            if (tier is not ("wasm" or "native"))
-                throw new InvalidOperationException("plugin.json 'tier' must be wasm or native");
-            if (realm is not ("client" or "server" or "both"))
-                throw new InvalidOperationException("plugin.json 'realm' must be client, server or both");
-            if (api is not (1 or 2))
-                throw new InvalidOperationException("plugin.json 'api' must be 1 or 2");
-
-            var caps = CapsOf(props["caps"]);
-            var hasHostsKey = props.TryGetValue("hosts", out var hostsEl);
-            var hosts = hasHostsKey ? HostsOf(hostsEl) : Array.Empty<string>();
-
-            var hasHttp = caps.Contains("http", StringComparer.Ordinal);
-            if (hasHttp && hosts.Count == 0)
-                throw new InvalidOperationException("plugin.json requires hosts when caps includes http");
-            if (!hasHttp && hosts.Count > 0)
-                throw new InvalidOperationException("plugin.json hosts is only allowed with the http cap");
-
-            var needsApi2 = hasHostsKey ||
-                            caps.Contains("files", StringComparer.Ordinal) ||
-                            caps.Contains("timers", StringComparer.Ordinal) ||
-                            hasHttp;
-            if (needsApi2 && api < 2)
-                throw new InvalidOperationException("plugin.json requires api 2 for hosts, files, timers or http");
-
-            return new PluginManifest(id, version, tier, realm, api, caps, hosts);
-        }
-    }
-
-    static string Str(Dictionary<string, JsonElement> props, string key)
-    {
-        var el = props[key];
-        if (el.ValueKind != JsonValueKind.String)
-            throw new InvalidOperationException("plugin.json '" + key + "' must be a string");
-        return el.GetString() ?? string.Empty;
-    }
-
-    static IReadOnlyList<string> CapsOf(JsonElement el)
-    {
-        if (el.ValueKind != JsonValueKind.Array)
-            throw new InvalidOperationException("plugin.json 'caps' must be an array");
-        var caps = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in el.EnumerateArray())
-        {
-            if (caps.Count >= MaxCaps)
-                throw new InvalidOperationException("plugin.json lists more than " + MaxCaps + " caps");
-            if (item.ValueKind != JsonValueKind.String)
-                throw new InvalidOperationException("plugin.json 'caps' entries must be strings");
-            var cap = item.GetString() ?? string.Empty;
-            if (Array.IndexOf(CapNames, cap) < 0)
-                throw new InvalidOperationException("plugin.json has an unknown cap '" + cap + "'");
-            if (!seen.Add(cap))
-                throw new InvalidOperationException("plugin.json lists cap '" + cap + "' twice");
-            caps.Add(cap);
-        }
-
-        return caps;
-    }
-
-    static IReadOnlyList<string> HostsOf(JsonElement el)
-    {
-        if (el.ValueKind != JsonValueKind.Array)
-            throw new InvalidOperationException("plugin.json 'hosts' must be an array");
-        var hosts = new List<string>();
-        foreach (var item in el.EnumerateArray())
-        {
-            if (hosts.Count >= MaxHosts)
-                throw new InvalidOperationException("plugin.json lists more than " + MaxHosts + " hosts");
-            if (item.ValueKind != JsonValueKind.String)
-                throw new InvalidOperationException("plugin.json 'hosts' entries must be strings");
-            var host = item.GetString() ?? string.Empty;
-            if (!IsHost(host))
-                throw new InvalidOperationException("plugin.json has an invalid host '" + host + "'");
-            hosts.Add(host);
-        }
-
-        return hosts;
-    }
 }
 
-/// <summary>What a mod can change on an install. Pure data, filled from mod.vdf, plugins and the folder tree.</summary>
+/// <summary>What a mod can change on an install. Pure data, filled from mod.vdf and the folder tree.</summary>
 public sealed class ModCapabilities
 {
     const int MaxVdfNodes = 20000;
@@ -217,7 +52,7 @@ public sealed class ModCapabilities
     public IReadOnlyList<string> WeaponPatches { get; init; } = Array.Empty<string>();
 
     [JsonPropertyName("plugins")]
-    public IReadOnlyList<ModPluginCapability> Plugins { get; init; } = Array.Empty<ModPluginCapability>();
+    public IReadOnlyList<string> Plugins { get; init; } = Array.Empty<string>();
 
     [JsonPropertyName("scripts")]
     public int Scripts { get; init; }
@@ -308,9 +143,9 @@ public sealed class ModCapabilities
         {
             foreach (var entry in httpBlock.Children)
             {
-                if (httpHosts.Count >= PluginManifestReader.MaxHosts)
+                if (httpHosts.Count >= ModHttpHosts.MaxHosts)
                     break;
-                if (!PluginManifestReader.IsHost(entry.Name))
+                if (!ModHttpHosts.IsHost(entry.Name))
                     continue;
                 if (!httpHosts.Contains(entry.Name, StringComparer.Ordinal))
                     httpHosts.Add(entry.Name);
@@ -320,34 +155,9 @@ public sealed class ModCapabilities
         var namespaceName = !string.IsNullOrEmpty(id) && ModId.IsValid(id) ? ModOwnership.Namespace(id) : string.Empty;
         var weaponPatches = ReadWeaponPatches(modDir, namespaceName);
 
-        var plugins = new List<ModPluginCapability>();
-        if (SafePath.TryJoin(modDir, "plugins", out var pluginsDir) && Directory.Exists(pluginsDir) && !IsReparse(pluginsDir))
-        {
-            string[] dirs;
-            try
-            {
-                dirs = Directory.GetDirectories(pluginsDir);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                dirs = Array.Empty<string>();
-            }
-
-            foreach (var dir in dirs.OrderBy(d => Path.GetFileName(d), StringComparer.Ordinal).Take(64))
-            {
-                if (IsReparse(dir))
-                    continue;
-                var name = Path.GetFileName(dir);
-                if (!PluginStatement.IsId(name))
-                    continue;
-                if (!SafePath.TryJoin(dir, "plugin.json", out var jsonPath) || !File.Exists(jsonPath))
-                    continue;
-                var manifest = PluginManifestReader.ParseFile(jsonPath);
-                plugins.Add(new ModPluginCapability(manifest.Id, manifest.Version, manifest.Tier, manifest.Realm,
-                    manifest.Caps, manifest.Hosts));
-            }
-        }
-
+        var plugins = SafePath.TryJoin(modDir, "engine", out var engineDir) && Directory.Exists(engineDir)
+            ? Directory.EnumerateDirectories(engineDir).Select(d => Path.GetFileName(d)).OrderBy(d => d, StringComparer.Ordinal).ToArray()
+            : Array.Empty<string>();
         var scripts = SafePath.TryJoin(modDir, "scripts", out var scriptsDir) ? CountFiles(scriptsDir) : 0;
         var paks = SafePath.TryJoin(modDir, "paks", out var paksDir) ? CountFiles(paksDir) : 0;
 

@@ -111,6 +111,8 @@ public static class ModReview
             report["id"] = id;
             report["id_binding_ok"] = true;
             notes.Add("The check that a declared map is not one the game already ships runs at install time.");
+            foreach (var plugin in ModCapabilities.Analyze(staging, id, vdfText).Plugins)
+                notes.Add("Has a plugin: " + plugin + ". It is a DLL that runs on the player's PC. Read its source in src/ and check that it matches.");
             Describe(staging, report, vdfText);
             report["ok"] = true;
         }

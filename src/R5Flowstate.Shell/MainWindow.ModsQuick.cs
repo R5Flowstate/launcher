@@ -95,8 +95,10 @@ public partial class MainWindow
         try
         {
             var resume = ModsStore.PausedMods(root).Count > 0;
-            foreach (var mod in resume ? ModsStore.ResumeAll(root) : ModsStore.PauseAll(root))
-                SyncModPlugins(root, mod.FolderName, resume);
+            if (resume)
+                ModsStore.ResumeAll(root);
+            else
+                ModsStore.PauseAll(root);
         }
         catch (Exception ex)
         {

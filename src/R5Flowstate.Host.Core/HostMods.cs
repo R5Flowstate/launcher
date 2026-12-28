@@ -37,7 +37,7 @@ public sealed class HostMods : IDisposable
             return _catalog;
         _catalog = null;
         _curated = null;
-        _curated = await CuratedCatalog.LoadAsync(_installPath, refresh, cancel, gameCopyOptional: true).ConfigureAwait(false);
+        _curated = await CuratedCatalog.LoadAsync(_installPath, refresh, cancel).ConfigureAwait(false);
         IReadOnlyList<ModPackage> listing = Array.Empty<ModPackage>();
         try
         {
@@ -53,6 +53,28 @@ public sealed class HostMods : IDisposable
     }
 
     public IReadOnlyList<InstalledMod> Installed() => ModsStore.Discover(_installPath);
+
+    /// <summary>Answers whether the plugins of a mod may run on this server. Unset means no.</summary>
+    public Func<string, bool>? AllowPlugins { get; set; }
+
+    void OfferPlugins(string folder, IProgress<string>? status)
+    {
+        var waiting = EngineMods.Scan(_installPath)
+            .Where(p => string.Equals(p.ModFolder, folder, StringComparison.OrdinalIgnoreCase) && !p.Approved && p.State != "changed")
+            .ToList();
+        if (waiting.Count == 0)
+            return;
+        if (AllowPlugins?.Invoke(folder) != true)
+        {
+            status?.Report(folder + " has a plugin that is not allowed yet, so it will not load");
+            return;
+        }
+
+        EngineMods.SetEnabled(_installPath, true);
+        foreach (var plugin in waiting)
+            EngineMods.ApproveManifest(_installPath, plugin.Manifest, DateTime.UtcNow.ToString("yyyy-MM-dd"));
+        status?.Report("allowed the plugin in " + folder);
+    }
 
     /// <summary>Install pins ("Owner-Name" or "Owner-Name-1.2.3") with their dependencies.</summary>
     public async Task<IReadOnlyList<ModInstallStep>> AddAsync(
@@ -74,7 +96,7 @@ public sealed class HostMods : IDisposable
         if (unresolved.Count > 0)
             throw new InvalidOperationException("Not on the R5Flowstate reviewed list: " + string.Join(", ", unresolved));
 
-        var installer = new ModInstaller(_ts);
+        var installer = new ModInstaller(_ts, allowPlugins: true);
         for (var i = 0; i < plan.Count; i++)
         {
             var step = plan[i];
@@ -89,6 +111,7 @@ public sealed class HostMods : IDisposable
             if (SafePath.TryJoin(ModsStore.ModsDirectory(_installPath), mod.FolderName, out var modDir))
                 VerifiedInstalls.Record(_installPath, mod.FolderName, step.Package.FullName + "-" + pinned.Version, pinned.Sha256, modDir);
             ModsStore.AddOrEnable(_installPath, mod.Id);
+            OfferPlugins(mod.FolderName, status);
         }
 
         var lockFile = ReadLock();

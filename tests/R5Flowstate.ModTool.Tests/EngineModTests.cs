@@ -1,10 +1,9 @@
 using System.IO.Compression;
-using System.Net;
-using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using R5Flowstate.Content;
 using R5Flowstate.Contracts;
+using R5Flowstate.Spawn;
 using Xunit;
 
 namespace R5Flowstate.ModToolTests;
@@ -12,8 +11,6 @@ namespace R5Flowstate.ModToolTests;
 [Collection("curated")]
 public sealed class EngineModTests : IDisposable
 {
-    static readonly RSA s_plg = RSA.Create(3072);
-    static readonly DateTimeOffset s_now = new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
     readonly string _root;
 
     public EngineModTests()
@@ -100,22 +97,6 @@ public sealed class EngineModTests : IDisposable
         return p;
     }
 
-    void InstallHostMod(string folder, string id)
-    {
-        var dir = Path.Combine(_root, "mods", folder);
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "mod.vdf"), "\"mod\"\n{\n\t\"id\" \"" + id + "\"\n}\n", Encoding.ASCII);
-    }
-
-    byte[] GoodZip(string eid = "testhost_enginehost__sample", byte[]? dll = null)
-    {
-        dll ??= MakeDll();
-        return MakeZip(
-            ("engine/" + eid + "/engine.json", Manifest(eid, dll)),
-            ("engine/" + eid + "/client.dll", dll),
-            ("engine/" + eid + "/src/main.cpp", Encoding.ASCII.GetBytes("int x;\n")));
-    }
-
     [Fact]
     public void Policy_MissingOrMalformed_IsOffAndEmpty()
     {
@@ -154,185 +135,6 @@ public sealed class EngineModTests : IDisposable
     }
 
     [Fact]
-    public void Statement_EngineTier_HasPerProductHashes_AndOldShapeIsRefused()
-    {
-        var keys = new[] { new CuratedKey("plg1", s_plg.ExportSubjectPublicKeyInfoPem()) };
-        var sha = new string('a', 64);
-        var engine = new[] { PluginStatement.CanonicalEngineEntry("client", sha, 1234), PluginStatement.CanonicalEngineEntry("server", new string('b', 64), 4321) };
-        var bytes = PluginStatement.Format(1, "engmod", "1.0.0", "engine", "both", false, 1,
-            Array.Empty<string>(), sha, 100, new string('c', 64), new[] { "b1", "b2" }, new[] { "rev1" }, engine);
-        var sig = s_plg.SignData(bytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var ok = PluginStatement.Check(bytes, sig, keys, null);
-        Assert.True(ok.Ok);
-        Assert.Equal("engine", ok.Plugin!.Tier);
-        Assert.Equal(2, ok.Plugin.EngineProducts.Count);
-        Assert.Equal(1234, ok.Plugin.EngineProducts[0].Size);
-        Assert.False(PluginStatement.ClientInstallable(ok.Plugin));
-
-        var noEngine = PluginStatement.Format(1, "engmod", "1.0.0", "engine", "both", false, 1,
-            Array.Empty<string>(), sha, 100, new string('c', 64), new[] { "b1", "b2" }, new[] { "rev1" });
-        Assert.False(PluginStatement.Check(noEngine, s_plg.SignData(noEngine, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), keys, null).Ok);
-
-        var wasmWithEngine = PluginStatement.Format(1, "engmod", "1.0.0", "wasm", "both", false, 1,
-            new[] { "log" }, sha, 100, new string('c', 64), new[] { "b1", "b2" }, new[] { "rev1" }, engine);
-        Assert.False(PluginStatement.Check(wasmWithEngine, s_plg.SignData(wasmWithEngine, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), keys, null).Ok);
-
-        var caps = PluginStatement.Format(1, "engmod", "1.0.0", "engine", "both", false, 1,
-            new[] { "log" }, sha, 100, new string('c', 64), new[] { "b1", "b2" }, new[] { "rev1" }, engine);
-        Assert.False(PluginStatement.Check(caps, s_plg.SignData(caps, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), keys, null).Ok);
-    }
-
-    [Fact]
-    public void InstallFromFile_Refusals_And_GoodPath_And_Uninstall()
-    {
-        var eid = "testhost_enginehost__sample";
-        var dll = MakeDll();
-        var sha = Sha(dll);
-        EngineMods.SetEnabled(_root, true);
-        var date = "2026-12-22";
-
-        // switch off
-        EngineMods.SetEnabled(_root, false);
-        Assert.Equal("engine mods are off in settings", EngineMods.InstallFromFile(_root, ZipPath(_root, "off", GoodZip(eid, dll)), date));
-        EngineMods.SetEnabled(_root, true);
-
-        // zip slip
-        var slip = MakeZip(("engine/" + eid + "/../evil.txt", Encoding.ASCII.GetBytes("x")));
-        Assert.NotNull(EngineMods.InstallFromFile(_root, ZipPath(_root, "slip", slip), date));
-
-        // renamed executable in src
-        var renamed = MakeZip(
-            ("engine/" + eid + "/engine.json", Manifest(eid, dll)),
-            ("engine/" + eid + "/client.dll", dll),
-            ("engine/" + eid + "/src/main.txt", new byte[] { (byte)'M', (byte)'Z', 0, 0 }));
-        Assert.NotNull(EngineMods.InstallFromFile(_root, ZipPath(_root, "renamed", renamed), date));
-
-        // wrong hash
-        var badHash = MakeZip(
-            ("engine/" + eid + "/engine.json", Manifest(eid, dll, shaOverride: new string('0', 64))),
-            ("engine/" + eid + "/client.dll", dll),
-            ("engine/" + eid + "/src/main.cpp", Encoding.ASCII.GetBytes("x")));
-        Assert.NotNull(EngineMods.InstallFromFile(_root, ZipPath(_root, "badhash", badHash), date));
-
-        // missing src
-        var noSrc = MakeZip(
-            ("engine/" + eid + "/engine.json", Manifest(eid, dll)),
-            ("engine/" + eid + "/client.dll", dll));
-        Assert.NotNull(EngineMods.InstallFromFile(_root, ZipPath(_root, "nosrc", noSrc), date));
-
-        // unexpected file
-        var extra = MakeZip(
-            ("engine/" + eid + "/engine.json", Manifest(eid, dll)),
-            ("engine/" + eid + "/client.dll", dll),
-            ("engine/" + eid + "/src/main.cpp", Encoding.ASCII.GetBytes("x")),
-            ("engine/" + eid + "/notes.exe", Encoding.ASCII.GetBytes("x")));
-        Assert.NotNull(EngineMods.InstallFromFile(_root, ZipPath(_root, "extra", extra), date));
-
-        // unknown host mod
-        var orphan = GoodZip("nohost_here__sample", dll);
-        Assert.Equal("the mod this engine mod belongs to is not installed",
-            EngineMods.InstallFromFile(_root, ZipPath(_root, "orphan", orphan), date));
-
-        // bad PE export
-        var badPe = new byte[0x400];
-        badPe[0] = (byte)'M';
-        badPe[1] = (byte)'Z';
-        var badPeZip = MakeZip(
-            ("engine/" + eid + "/engine.json", Manifest(eid, badPe)),
-            ("engine/" + eid + "/client.dll", badPe),
-            ("engine/" + eid + "/src/main.cpp", Encoding.ASCII.GetBytes("x")));
-        Assert.NotNull(EngineMods.InstallFromFile(_root, ZipPath(_root, "badpe", badPeZip), date));
-
-        // good
-        var z = ZipPath(_root, "good", GoodZip(eid, dll));
-        Assert.Null(EngineMods.InstallFromFile(_root, z, date));
-        var dest = Path.Combine(_root, "mods", "TestHost-EngineHost", "engine", eid, "client.dll");
-        Assert.True(File.Exists(dest));
-        var policy = EngineMods.ReadPolicy(_root);
-        Assert.True(EngineMods.IsApproved(policy, eid, "1.0.0", "client", sha));
-        var scan = EngineMods.Scan(_root);
-        var got = Assert.Single(scan, e => e.Id == eid);
-        Assert.True(got.Approved);
-        Assert.Equal("ok", got.State);
-
-        // changed file: not loaded, one log line, not approved
-        var changedDll = MakeDll();
-        changedDll[0x300] ^= 0x42;
-        File.WriteAllBytes(dest, changedDll);
-        var logs = new List<string>();
-        scan = EngineMods.Scan(_root, logs.Add);
-        got = Assert.Single(scan, e => e.Id == eid);
-        Assert.Equal("changed", got.State);
-        Assert.False(got.Approved);
-        Assert.Contains(logs, l => l.Contains("file changed", StringComparison.Ordinal) && l.Contains(eid, StringComparison.Ordinal));
-
-        // uninstall removes files and approvals
-        Assert.Null(EngineMods.Uninstall(_root, eid));
-        Assert.False(File.Exists(dest));
-        Assert.DoesNotContain(EngineMods.ReadPolicy(_root).Approvals, a => a.Id == eid);
-    }
-
-    [Fact]
-    public void RevokedHash_IsQuarantined_WithReason_AndRetryClears()
-    {
-        var eid = "testhost_enginehost__sample";
-        var dll = MakeDll();
-        var sha = Sha(dll);
-        EngineMods.SetEnabled(_root, true);
-        Assert.Null(EngineMods.InstallFromFile(_root, ZipPath(_root, "revgood", GoodZip(eid, dll)), "2026-12-22"));
-        var plugin = new CuratedPlugin(eid, "1.0.0", "engine", "client", false, 1, Array.Empty<string>(),
-            sha, 10, new string('b', 64), new[] { "b1", "b2" }, new[] { "rev1" },
-            "https://cdn.r5flowstate.org/plugins/" + sha + ".zip")
-        {
-            EngineProducts = new[] { new EngineProductHash("client", sha, dll.Length) },
-        };
-        var list = new CuratedList(1, s_now, s_now.AddDays(1), Array.Empty<CuratedPackage>(),
-            Array.Empty<CuratedRevoked>(), new[] { plugin },
-            new[] { new CuratedPluginRevoked(eid, "1.0.0", "broken | unsafe") });
-        var logs = new List<string>();
-        EngineMods.ReconcileRevoked(_root, list, "2026-12-22", logs.Add);
-        var q = EngineMods.ReadQuarantine(_root);
-        var entry = Assert.Single(q, e => e.Id == eid);
-        Assert.Equal(sha, entry.Sha256);
-        Assert.Contains("revoked", entry.Reason, StringComparison.Ordinal);
-        Assert.Contains("broken", entry.Reason, StringComparison.Ordinal);
-        Assert.DoesNotContain(EngineMods.ReadPolicy(_root).Approvals, a => a.Id == eid);
-        var scan = EngineMods.Scan(_root);
-        Assert.Equal("unapproved", Assert.Single(scan, e => e.Id == eid).State);
-        Assert.Contains(logs, l => l.Contains("disabled: revoked", StringComparison.Ordinal));
-        EngineMods.Retry(_root, eid);
-        Assert.Empty(EngineMods.ReadQuarantine(_root));
-    }
-
-    [Fact]
-    public void ReviewedEngineInstall_ChecksStatementHashes_AndInstalls()
-    {
-        var eid = "testhost_enginehost__sample";
-        var dll = MakeDll();
-        var sha = Sha(dll);
-        var zip = GoodZip(eid, dll);
-        Directory.CreateDirectory(Path.Combine(_root, "platform", "plugins"));
-        EngineMods.SetEnabled(_root, true);
-        var zpath = ZipPath(_root, "reviewed", zip);
-        var plugin = new CuratedPlugin(eid, "1.0.0", "engine", "client", false, 1, Array.Empty<string>(),
-            Sha(zip), zip.Length, new string('b', 64), new[] { "b1", "b2" }, new[] { "rev1" },
-            "https://cdn.r5flowstate.org/plugins/" + Sha(zip))
-        {
-            EngineProducts = new[] { new EngineProductHash("client", sha, dll.Length) },
-        };
-        var err = EngineMods.InstallReviewedAsync(_root, plugin, new BodyHandler(zip), CancellationToken.None, "2026-12-22").GetAwaiter().GetResult();
-        Assert.Null(err);
-        Assert.True(File.Exists(Path.Combine(_root, "mods", "TestHost-EngineHost", "engine", eid, "client.dll")));
-        EngineMods.Uninstall(_root, eid);
-
-        var wrong = plugin with { EngineProducts = new[] { new EngineProductHash("client", new string('0', 64), dll.Length) } };
-        Assert.Equal("product hash does not match the statement",
-            EngineMods.InstallReviewedAsync(_root, wrong, new BodyHandler(zip), CancellationToken.None, "2026-12-22").GetAwaiter().GetResult());
-        Assert.Equal("bad_url",
-            EngineMods.InstallReviewedAsync(_root, plugin with { ArtifactUrl = "https://evil.example/x.zip" }, new BodyHandler(zip), CancellationToken.None, "2026-12-22").GetAwaiter().GetResult());
-    }
-
-    [Fact]
     public void NormalModLane_RefusesEngineFolderAndRenamedBinaries()
     {
         Assert.False(ModInstaller.IsShippableEntry("engine/testhost_enginehost__sample/client.dll"));
@@ -347,12 +149,62 @@ public sealed class EngineModTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => ModInstaller.ExtractValidated(z2, Path.Combine(_root, ".r5f", "st2"), null, CancellationToken.None));
     }
 
-    sealed class BodyHandler : HttpMessageHandler
+    [Fact]
+    public async Task ModInstall_CarriesPlugin_OnlyWhenAllowed_AndLeavesItOff()
     {
-        readonly byte[] _body;
-        public BodyHandler(byte[] body) => _body = body;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(_body) });
+        var eid = "ann_plug__sample";
+        var dll = MakeDll();
+        var vdf = Encoding.ASCII.GetBytes("\"Plug\"\n{\n\t\"id\" \"Ann.Plug\"\n\t\"name\" \"Plug\"\n\t\"version\" \"1.0.0\"\n}\n");
+        var manifest = Encoding.ASCII.GetBytes("{\"name\":\"Plug\",\"version_number\":\"1.0.0\",\"description\":\"d\",\"dependencies\":[]}");
+        byte[] Zip(byte[] body, params (string, byte[])[] more) => MakeZip(new[]
+        {
+            ("mod.vdf", vdf), ("manifest.json", manifest),
+            ("engine/" + eid + "/engine.json", Manifest(eid, dll)),
+            ("engine/" + eid + "/client.dll", body),
+            ("engine/" + eid + "/src/main.cpp", Encoding.ASCII.GetBytes("int x;\n")),
+        }.Concat(more).ToArray());
+        ModInstaller Installer(bool allow) => new(new ThunderstoreClient(), allow);
+
+        var good = ZipPath(_root, "carry", Zip(dll));
+        await Assert.ThrowsAsync<EngineModPackageException>(() => Installer(false).InstallFromZipAsync(_root, good, "Ann-Plug"));
+        await Installer(true).InstallFromZipAsync(_root, good, "Ann-Plug");
+        var found = Assert.Single(EngineMods.Scan(_root), e => e.Id == eid);
+        Assert.False(found.Approved);
+        Assert.False(EngineMods.ReadPolicy(_root).Enabled);
+
+        var changed = (byte[])dll.Clone();
+        changed[0x3F0] ^= 1;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Installer(true).InstallFromZipAsync(
+            _root, ZipPath(_root, "changed", Zip(changed)), "Ann-Plug"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Installer(true).InstallFromZipAsync(
+            _root, ZipPath(_root, "renamed", Zip(dll, ("engine/" + eid + "/src/x.txt", new byte[] { (byte)'M', (byte)'Z', 0, 0 }))), "Ann-Plug"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Installer(true).InstallFromZipAsync(
+            _root, ZipPath(_root, "slip", Zip(dll, ("engine/" + eid + "/../../../x.txt", new byte[] { 1 }))), "Ann-Plug"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Installer(true).InstallFromZipAsync(
+            _root, ZipPath(_root, "loose", Zip(dll, ("scripts/x.dll", dll))), "Ann-Plug"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Installer(true).InstallFromZipAsync(
+            _root, ZipPath(_root, "unlisted", Zip(dll, ("engine/" + eid + "/other.dll", dll))), "Ann-Plug"));
+
+        EngineMods.SetEnabled(_root, true);
+        Assert.True(EngineMods.ApproveManifest(_root, found.Manifest, "2026-12-22"));
+        Assert.True(Assert.Single(EngineMods.Scan(_root), e => e.Id == eid).Approved);
+        File.WriteAllBytes(Path.Combine(_root, "mods", "Ann-Plug", "engine", eid, "client.dll"), changed);
+        var now = Assert.Single(EngineMods.Scan(_root), e => e.Id == eid);
+        Assert.Equal("changed", now.State);
+        Assert.False(now.Approved);
+    }
+
+    [Fact]
+    public void LaunchArgs_PlayerProfileDropsPluginDevFlags()
+    {
+        var extra = "-engine_dev C:\\evil -engine_dev=C:\\also -engine_mods C:\\evil.json -windowed";
+        var player = LaunchArgs.BuildClientArgs(LaunchProfile.ShippingPlayer, new ClientArgOptions { Extra = extra });
+        Assert.Contains("-windowed", player);
+        Assert.DoesNotContain(player, t => t.Contains("engine_", StringComparison.Ordinal) || t.Contains("evil", StringComparison.Ordinal));
+        var dedi = LaunchArgs.BuildDediArgs(LaunchProfile.ShippingPlayer, new DediArgOptions { Extra = extra });
+        Assert.DoesNotContain(dedi, t => t.Contains("engine_", StringComparison.Ordinal) || t.Contains("evil", StringComparison.Ordinal));
+        var dev = LaunchArgs.BuildClientArgs(LaunchProfile.ShippingDev, new ClientArgOptions { Extra = "-engine_dev C:\\plug" }).ToList();
+        Assert.Equal("C:\\plug", dev[dev.IndexOf("-engine_dev") + 1]);
     }
 
     [Fact]

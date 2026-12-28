@@ -37,7 +37,6 @@ public partial class MainWindow
         Vis(BtnModsRefresh, !basic);
         Vis(TxtModsOrderHint, !basic);
 
-        Vis(SegServersBuild, !basic);
         Vis(BtnServersClientOptions, !basic);
         if (basic && PanelServersClientOptions is not null)
             PanelServersClientOptions.Visibility = Visibility.Collapsed;

@@ -204,8 +204,8 @@ public sealed class DediSupervisor : IDisposable
             Raise(DediEventKind.Starting, Describe(args));
             Raise(DediEventKind.Line, "[host] mods: " + (plan.Enabled.Count == 0 ? "none" : string.Join(", ",
                 plan.Enabled.Select(id => plan.Required.Contains(id) ? id : id + " (optional)"))));
-            if (LaunchArgs.SplitExtraTokens(_instance.ExtraArgs).Any(LaunchArgs.IsUnsignedPluginFlag))
-                Raise(DediEventKind.Line, "[host] extra args: unsigned plugin flags are not passed to hosted servers");
+            if (LaunchArgs.SplitExtraTokens(_instance.ExtraArgs).Any(LaunchArgs.IsPluginDevFlag))
+                Raise(DediEventKind.Line, "[host] extra args: plugin developer flags are not passed to hosted servers");
             if (plan.Revoked.Count > 0)
                 Raise(DediEventKind.Line, "[host] mods removed by review, not loaded: " + string.Join(", ", plan.Revoked));
             var booted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

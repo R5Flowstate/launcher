@@ -17,7 +17,6 @@ public sealed record CuratedVersion(
     bool Restart,
     IReadOnlyList<string> Deps)
 {
-    public bool Engine { get; init; }
 }
 
 public sealed record CuratedPackage(
@@ -33,40 +32,16 @@ public sealed record CuratedPackage(
 
 public sealed record CuratedRevoked(string FullName, string Version, string Reason);
 
-public sealed record CuratedPlugin(
-    string Id,
-    string Version,
-    string Tier,
-    string Realm,
-    bool FirstParty,
-    int Api,
-    IReadOnlyList<string> Caps,
-    string ArtifactSha256,
-    long ArtifactSize,
-    string SourceSha256,
-    IReadOnlyList<string> Builders,
-    IReadOnlyList<string> ApprovedBy,
-    string ArtifactUrl)
-{
-    public IReadOnlyList<EngineProductHash> EngineProducts { get; init; } = Array.Empty<EngineProductHash>();
-    public bool ClientInstallable =>
-        Realm is "client" or "both" && (Tier == "wasm" || (Tier == "native" && FirstParty));
-}
-
-public sealed record CuratedPluginRevoked(string Id, string Version, string Reason);
-
 public sealed record CuratedKey(string KeyId, string PublicPem);
 
 public sealed class CuratedList
 {
     readonly Dictionary<string, CuratedPackage> _byFull;
     readonly HashSet<string> _revoked;
-    readonly HashSet<string> _pluginRevoked;
     readonly IReadOnlyList<CuratedPackage> _packagesS30;
 
     public CuratedList(long serial, DateTimeOffset issuedAt, DateTimeOffset expiresAt,
         IReadOnlyList<CuratedPackage> packages, IReadOnlyList<CuratedRevoked> revoked,
-        IReadOnlyList<CuratedPlugin>? plugins = null, IReadOnlyList<CuratedPluginRevoked>? pluginsRevoked = null,
         IReadOnlyList<CuratedPackage>? packagesS30 = null)
     {
         _packagesS30 = packagesS30 ?? Array.Empty<CuratedPackage>();
@@ -75,17 +50,12 @@ public sealed class CuratedList
         ExpiresAt = expiresAt;
         Packages = packages;
         Revoked = revoked;
-        Plugins = plugins ?? Array.Empty<CuratedPlugin>();
-        PluginsRevoked = pluginsRevoked ?? Array.Empty<CuratedPluginRevoked>();
         _byFull = new Dictionary<string, CuratedPackage>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in packages)
             _byFull.TryAdd(p.FullName, p);
         _revoked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in revoked)
             _revoked.Add(r.FullName + "-" + r.Version);
-        _pluginRevoked = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var r in PluginsRevoked)
-            _pluginRevoked.Add(r.Id + "@" + r.Version);
     }
 
     public long Serial { get; }
@@ -93,15 +63,13 @@ public sealed class CuratedList
     public DateTimeOffset ExpiresAt { get; }
     public IReadOnlyList<CuratedPackage> Packages { get; }
     public IReadOnlyList<CuratedRevoked> Revoked { get; }
-    public IReadOnlyList<CuratedPlugin> Plugins { get; }
-    public IReadOnlyList<CuratedPluginRevoked> PluginsRevoked { get; }
 
     /// <summary>
     /// The list as one season sees it. S30.1 packages sit in their own array so launchers that predate it
     /// never offer them to S21; a list without that array has nothing for S30.1.
     /// </summary>
     public CuratedList ForBuild(GameBuild build) => build == GameBuild.S30
-        ? new CuratedList(Serial, IssuedAt, ExpiresAt, _packagesS30, Revoked, Plugins, PluginsRevoked)
+        ? new CuratedList(Serial, IssuedAt, ExpiresAt, _packagesS30, Revoked)
         : this;
 
     public CuratedPackage? Find(string fullName) =>
@@ -115,28 +83,6 @@ public sealed class CuratedList
 
     public bool IsRevoked(string fullName, string version) => _revoked.Contains(fullName + "-" + version);
 
-    public bool IsPluginRevoked(string id, string version) => _pluginRevoked.Contains(id + "@" + version);
-
-    public CuratedPlugin? FindPlugin(string id, string? version)
-    {
-        CuratedPlugin? best = null;
-        foreach (var plugin in Plugins)
-        {
-            if (plugin.Id != id || IsPluginRevoked(plugin.Id, plugin.Version))
-                continue;
-            if (version is not null)
-            {
-                if (plugin.Version == version)
-                    return plugin;
-                continue;
-            }
-
-            if (best is null || ModVersion.Compare(plugin.Version, best.Version) > 0)
-                best = plugin;
-        }
-
-        return best;
-    }
 }
 
 public sealed class CuratedListException : Exception
@@ -169,10 +115,6 @@ public static class CuratedCatalog
     public const int MinKeyBits = 3072;
     public const string CacheRelative = ".r5f/cache/curated.json";
     public const string SerialRelative = ".r5f/cache/curated.serial";
-    public const string GameCopyRelative = "platform/plugins/curated.json";
-    public const int MaxPlugins = 512;
-    public const int MaxPluginsRevoked = 256;
-    public const int MaxPluginReason = 200;
 
     static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(15);
     static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(5);
@@ -399,14 +341,10 @@ public static class CuratedCatalog
 
     /// <summary>Verifies an envelope and returns the list it carries. Throws with a short code.</summary>
     public static CuratedList Verify(byte[] envelope, IReadOnlyList<CuratedKey> keys, DateTimeOffset now, long minSerial) =>
-        Verify(envelope, keys, now, minSerial, allowExpired: false, log: null, pluginKeys: null);
-
-    public static CuratedList Verify(byte[] envelope, IReadOnlyList<CuratedKey> keys, DateTimeOffset now, long minSerial,
-        Action<string>? log, IReadOnlyList<CuratedKey>? pluginKeys) =>
-        Verify(envelope, keys, now, minSerial, allowExpired: false, log, pluginKeys);
+        Verify(envelope, keys, now, minSerial, allowExpired: false);
 
     static CuratedList Verify(byte[] envelope, IReadOnlyList<CuratedKey> keys, DateTimeOffset now, long minSerial,
-        bool allowExpired, Action<string>? log, IReadOnlyList<CuratedKey>? pluginKeys)
+        bool allowExpired)
     {
         if (envelope.Length == 0 || envelope.Length > MaxEnvelopeBytes)
             throw new CuratedListException("bad_envelope", "envelope size is out of range");
@@ -454,7 +392,7 @@ public static class CuratedCatalog
                 throw new CuratedListException("bad_signature", "list signature does not verify");
         }
 
-        var list = ParsePayload(payload, log, pluginKeys ?? CuratedKeys.PluginKeys);
+        var list = ParsePayload(payload);
         if (list.ExpiresAt - list.IssuedAt > MaxLifetime)
             throw new CuratedListException("bad_payload", "list lifetime is longer than 72 hours");
         if (list.IssuedAt - now > MaxIssuedAhead)
@@ -468,7 +406,7 @@ public static class CuratedCatalog
         return list;
     }
 
-    static CuratedList ParsePayload(byte[] payload, Action<string>? log, IReadOnlyList<CuratedKey> pluginKeys)
+    static CuratedList ParsePayload(byte[] payload)
     {
         try
         {
@@ -504,14 +442,7 @@ public static class CuratedCatalog
                 revoked.Add(new CuratedRevoked(full!, ver!, Text(r.GetProperty("reason").GetString(), 300)));
             }
 
-            var plugins = Array.Empty<CuratedPlugin>();
-            if (root.TryGetProperty("plugins", out var pluginEl))
-                plugins = ParsePlugins(pluginEl, log, pluginKeys);
-            var pluginsRevoked = Array.Empty<CuratedPluginRevoked>();
-            if (root.TryGetProperty("plugins_revoked", out var pluginRevEl))
-                pluginsRevoked = ParsePluginsRevoked(pluginRevEl);
-
-            return new CuratedList(serial, issued, expires, packages, revoked, plugins, pluginsRevoked, packagesS30);
+            return new CuratedList(serial, issued, expires, packages, revoked, packagesS30);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         {
@@ -534,121 +465,6 @@ public static class CuratedCatalog
         }
 
         return packages;
-    }
-
-    static CuratedPlugin[] ParsePlugins(JsonElement el, Action<string>? log, IReadOnlyList<CuratedKey> keys)
-    {
-        if (el.ValueKind != JsonValueKind.Array || el.GetArrayLength() > MaxPlugins)
-            throw Bad("plugins is not a bounded array");
-        var list = new List<CuratedPlugin>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in el.EnumerateArray())
-        {
-            if (!TryPlugin(entry, keys, log, out var plugin) || plugin is null)
-                continue;
-            var pin = plugin.Id + "@" + plugin.Version;
-            if (!seen.Add(pin))
-                throw Bad("plugin listed twice: " + pin);
-            list.Add(plugin);
-        }
-
-        return list.ToArray();
-    }
-
-    static bool TryPlugin(JsonElement entry, IReadOnlyList<CuratedKey> keys, Action<string>? log, out CuratedPlugin? plugin)
-    {
-        plugin = null;
-        if (entry.ValueKind != JsonValueKind.Object ||
-            !entry.TryGetProperty("key_id", out var keyIdEl) || keyIdEl.ValueKind != JsonValueKind.String ||
-            !string.Equals(keyIdEl.GetString(), "plg1", StringComparison.Ordinal) ||
-            !entry.TryGetProperty("statement", out var statementEl) || statementEl.ValueKind != JsonValueKind.String ||
-            !entry.TryGetProperty("sig", out var sigEl) || sigEl.ValueKind != JsonValueKind.String ||
-            !entry.TryGetProperty("artifact_url", out var urlEl) || urlEl.ValueKind != JsonValueKind.String)
-        {
-            log?.Invoke("plugin entry refused: bad_statement");
-            return false;
-        }
-
-        var statementText = statementEl.GetString() ?? string.Empty;
-        var sigText = sigEl.GetString() ?? string.Empty;
-        var url = urlEl.GetString() ?? string.Empty;
-        if (statementText.Length is 0 or > 8192 || sigText.Length is 0 or > 2048 || url.Length is 0 or > 2048)
-        {
-            log?.Invoke("plugin entry refused: bad_statement");
-            return false;
-        }
-
-        byte[] statement;
-        byte[] sig;
-        try
-        {
-            statement = Convert.FromBase64String(statementText);
-            sig = Convert.FromBase64String(sigText);
-        }
-        catch (FormatException)
-        {
-            log?.Invoke("plugin entry refused: bad_statement");
-            return false;
-        }
-
-        if (statement.Length > PluginStatement.MaxBytes || sig.Length > PluginStatement.MaxSigBytes)
-        {
-            log?.Invoke("plugin entry refused: bad_statement");
-            return false;
-        }
-
-        var check = PluginStatement.Check(statement, sig, keys, log);
-        if (!check.Ok || check.Plugin is null)
-        {
-            if (check.Code != "empty_key")
-                log?.Invoke("plugin entry refused: " + check.Code);
-            return false;
-        }
-
-        var info = check.Plugin;
-        if (!PluginStatement.IsArtifactUrl(url, info.ArtifactSha256))
-        {
-            log?.Invoke("plugin entry refused: bad_url");
-            return false;
-        }
-
-        plugin = new CuratedPlugin(info.Id, info.Version, info.Tier, info.Realm, info.FirstParty, info.Api, info.Caps,
-            info.ArtifactSha256, info.ArtifactSize, info.SourceSha256, info.Builders, info.ApprovedBy, url)
-        {
-            EngineProducts = info.EngineProducts,
-        };
-        return true;
-    }
-
-    static CuratedPluginRevoked[] ParsePluginsRevoked(JsonElement el)
-    {
-        if (el.ValueKind != JsonValueKind.Array || el.GetArrayLength() > MaxPluginsRevoked)
-            throw Bad("plugins_revoked is not a bounded array");
-        var list = new List<CuratedPluginRevoked>();
-        foreach (var row in el.EnumerateArray())
-        {
-            var id = row.GetProperty("id").GetString();
-            var version = row.GetProperty("version").GetString();
-            var reason = row.GetProperty("reason").GetString() ?? string.Empty;
-            if (!PluginStatement.IsId(id) || !PluginStatement.IsVersion(version) || !PluginReasonOk(reason))
-                throw Bad("plugins_revoked entry is malformed");
-            list.Add(new CuratedPluginRevoked(id!, version!, reason));
-        }
-
-        return list.ToArray();
-    }
-
-    static bool PluginReasonOk(string reason)
-    {
-        if (reason.Length is < 1 or > MaxPluginReason)
-            return false;
-        foreach (var c in reason)
-        {
-            if (c is < (char)0x20 or > (char)0x7E)
-                return false;
-        }
-
-        return true;
     }
 
     static CuratedPackage ParsePackage(JsonElement p)
@@ -686,9 +502,8 @@ public static class CuratedCatalog
                 deps.Add(dep!);
             }
 
-            var engine = v.TryGetProperty("engine", out var engEl) && engEl.ValueKind == JsonValueKind.True;
             versions.Add(new CuratedVersion(number!, sha, size, url!, ParseTime(v.GetProperty("approved_at")),
-                v.GetProperty("restart").GetBoolean(), deps) { Engine = engine });
+                v.GetProperty("restart").GetBoolean(), deps));
         }
 
         versions.Sort((a, b) => ModVersion.Compare(b.Version, a.Version));
@@ -773,12 +588,9 @@ public static class CuratedCatalog
         IReadOnlyList<CuratedKey>? keys = null,
         Func<DateTimeOffset>? clock = null,
         string? url = null,
-        Action<string>? log = null,
-        IReadOnlyList<CuratedKey>? pluginKeys = null,
-        bool gameCopyOptional = false)
+        Action<string>? log = null)
     {
         keys ??= PinnedKeys;
-        pluginKeys ??= CuratedKeys.PluginKeys;
         var now = (clock ?? (() => DateTimeOffset.UtcNow))();
         var minSerial = ReadSerial(installRoot);
         var cache = CachePath(installRoot);
@@ -786,25 +598,20 @@ public static class CuratedCatalog
 
         if (!refresh && cache is not null && File.Exists(cache) &&
             now - File.GetLastWriteTimeUtc(cache) < FreshFor &&
-            TryCached(cache, keys, now, minSerial, log, pluginKeys) is { } fresh)
+            TryCached(cache, keys, now, minSerial, log) is { } fresh)
         {
-            Accept(installRoot, fresh.Envelope, fresh.List, log, gameCopyOptional);
-            return fresh.List.ForBuild(build);
+            ApplyRevoked(installRoot, fresh, log);
+            return fresh.ForBuild(build);
         }
 
         Exception? fetchError;
         try
         {
             var bytes = await FetchAsync(url ?? Url, handler, cancel).ConfigureAwait(false);
-            var list = Verify(bytes, keys, now, minSerial, log, pluginKeys);
+            var list = Verify(bytes, keys, now, minSerial);
             Persist(installRoot, bytes, list.Serial);
-            Accept(installRoot, bytes, list, log, gameCopyOptional);
+            ApplyRevoked(installRoot, list, log);
             return list.ForBuild(build);
-        }
-        catch (CuratedListException ex) when (ex.Code == "plugin_list_copy" && !cancel.IsCancellationRequested)
-        {
-            log?.Invoke("plugin list copy failed: " + ex.Message);
-            throw;
         }
         catch (Exception ex) when (!cancel.IsCancellationRequested)
         {
@@ -816,10 +623,10 @@ public static class CuratedCatalog
         // clear that floor or an older envelope would be accepted again.
         minSerial = ReadSerial(installRoot);
         if (cache is not null && File.Exists(cache) &&
-            TryCached(cache, keys, now, minSerial, log, pluginKeys) is { } cached)
+            TryCached(cache, keys, now, minSerial, log) is { } cached)
         {
-            Accept(installRoot, cached.Envelope, cached.List, log, gameCopyOptional);
-            return cached.List.ForBuild(build);
+            ApplyRevoked(installRoot, cached, log);
+            return cached.ForBuild(build);
         }
 
         throw new CuratedListException("catalog_unavailable", "The mod list could not be checked.", fetchError);
@@ -843,7 +650,7 @@ public static class CuratedCatalog
             if (info.Length <= 0 || info.Length > MaxEnvelopeBytes)
                 return null;
             var now = (clock ?? (() => DateTimeOffset.UtcNow))();
-            return Verify(File.ReadAllBytes(cache), keys ?? PinnedKeys, now, 0, allowExpired: true, log: null, pluginKeys: null);
+            return Verify(File.ReadAllBytes(cache), keys ?? PinnedKeys, now, 0, allowExpired: true);
         }
         catch (Exception ex) when (ex is CuratedListException or IOException or UnauthorizedAccessException)
         {
@@ -851,10 +658,8 @@ public static class CuratedCatalog
         }
     }
 
-    readonly record struct CachedList(byte[] Envelope, CuratedList List);
-
-    static CachedList? TryCached(string path, IReadOnlyList<CuratedKey> keys, DateTimeOffset now, long minSerial,
-        Action<string>? log, IReadOnlyList<CuratedKey> pluginKeys)
+    static CuratedList? TryCached(string path, IReadOnlyList<CuratedKey> keys, DateTimeOffset now, long minSerial,
+        Action<string>? log)
     {
         try
         {
@@ -863,8 +668,7 @@ public static class CuratedCatalog
             var info = new FileInfo(path);
             if (info.Length <= 0 || info.Length > MaxEnvelopeBytes)
                 return null;
-            var bytes = File.ReadAllBytes(path);
-            return new CachedList(bytes, Verify(bytes, keys, now, minSerial, log, pluginKeys));
+            return Verify(File.ReadAllBytes(path), keys, now, minSerial);
         }
         catch (Exception ex) when (ex is CuratedListException or IOException or UnauthorizedAccessException)
         {
@@ -873,11 +677,7 @@ public static class CuratedCatalog
         }
     }
 
-    /// <summary>
-    /// A caller that only needs the mod list passes <paramref name="gameCopyOptional"/>: a failed copy
-    /// leaves the game with no plugin list, which authorizes nothing.
-    /// </summary>
-    static void Accept(string installRoot, byte[] envelope, CuratedList list, Action<string>? log, bool gameCopyOptional)
+    static void ApplyRevoked(string installRoot, CuratedList list, Action<string>? log)
     {
         try
         {
@@ -888,50 +688,6 @@ public static class CuratedCatalog
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
             log?.Invoke("revoked mod update failed: " + ex.Message);
-        }
-
-        try
-        {
-            PublishGameCopy(installRoot, envelope, list, log);
-        }
-        catch (CuratedListException ex) when (gameCopyOptional && ex.Code == "plugin_list_copy")
-        {
-            log?.Invoke(ex.Message);
-        }
-    }
-
-    static void PublishGameCopy(string installRoot, byte[] envelope, CuratedList list, Action<string>? log)
-    {
-        if (!SafePath.TryJoin(installRoot, GameCopyRelative, out var path))
-            throw new CuratedListException("plugin_list_copy", "plugin list path refused");
-        var dir = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(dir))
-            throw new CuratedListException("plugin_list_copy", "plugin list path refused");
-
-        try
-        {
-            Directory.CreateDirectory(dir);
-            if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("plugins directory is a reparse point");
-            if (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("plugin list copy is a reparse point");
-            WriteAtomic(path, envelope);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            TryDeleteGameCopy(installRoot);
-            throw new CuratedListException("plugin_list_copy", "plugin list copy failed: " + ex.Message, ex);
-        }
-
-        try
-        {
-            var removed = PluginEnablement.Reconcile(installRoot, list);
-            if (removed.Count > 0)
-                log?.Invoke("plugins removed by review: " + string.Join(", ", removed));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            log?.Invoke("plugin enablement update failed: " + ex.Message);
         }
     }
 
@@ -971,45 +727,11 @@ public static class CuratedCatalog
             var prior = ReadSerial(installRoot);
             if (serial > prior)
                 WriteAtomic(serialPath, Encoding.ASCII.GetBytes(serial.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            try
-            {
-                WriteAtomic(cache, envelope);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // The floor moved and the envelope on disk is still the older one.
-                // Drop the game copy so that older list cannot keep authorizing plugins.
-                if (serial > prior)
-                    TryDeleteGameCopy(installRoot);
-                throw;
-            }
+            WriteAtomic(cache, envelope);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new CuratedListException("cache_write", "curated list cache write failed: " + ex.Message, ex);
-        }
-    }
-
-    static void TryDeleteGameCopy(string installRoot)
-    {
-        try
-        {
-            if (!SafePath.TryJoin(installRoot, GameCopyRelative, out var path))
-                return;
-            var dir = Path.GetDirectoryName(path);
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
-                return;
-            if (File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint))
-                return;
-            if (!File.Exists(path))
-                return;
-            var attrs = File.GetAttributes(path);
-            if (attrs.HasFlag(FileAttributes.ReadOnly))
-                File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
-            File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
         }
     }
 

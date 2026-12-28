@@ -26,6 +26,19 @@ public sealed class UpdateKeepsOnlyRealEditsTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
+    [Fact]
+    public void FileTheGameRewrites_IsNeitherRepairedNorDeleted()
+    {
+        const string generated = "audio/ship/audio.mprj.flowstate";
+        Write(generated, "rewritten by the game");
+
+        var shipped = Manifest("1.1", (generated, "seed"));
+        var gone = Manifest("1.2", ("audio/ship/audio.mprj", "stock"));
+
+        Assert.DoesNotContain(ContentReconciler.Plan(shipped, new InstallFilesIndex(), _root, OverlayExtractPolicy.WriteOfficial).Work, a => a.Path == generated);
+        Assert.DoesNotContain(ContentReconciler.Plan(gone, new InstallFilesIndex(), _root, OverlayExtractPolicy.WriteOfficial).Deletions, a => a.Path == generated);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

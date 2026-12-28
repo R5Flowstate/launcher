@@ -8,7 +8,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>R5FlowstateServer</AssemblyName>
     <RootNamespace>R5Flowstate.HostGui</RootNamespace>
-    <ApplicationIcon>..\R5Flowstate.Shell\Assets\app.ico</ApplicationIcon>
+    <ApplicationIcon>..\R5Flowstate.Shell\Assets\app_s30.ico</ApplicationIcon>
     <StartupObject>R5Flowstate.HostGui.Program</StartupObject>
     <!-- pack_host_velopack.ps1 and the UI both read this. -->
     <Version>0.2.4</Version>
@@ -27,7 +27,11 @@
   <ItemGroup>
     <Page Include="..\R5Flowstate.Shell\Themes\Theme.xaml" Link="Themes\Theme.xaml" />
     <Compile Include="..\R5Flowstate.Shell\RoundedClip.cs" Link="Themes\RoundedClip.cs" />
+    <Compile Include="..\R5Flowstate.Shell\Themes\ThemePalette.cs" Link="Themes\ThemePalette.cs" />
     <Resource Include="..\R5Flowstate.Shell\Assets\icon-mark.png" Link="Assets\icon-mark.png" />
+    <Resource Include="..\R5Flowstate.Shell\Assets\app_s30.ico" Link="Assets\app_s30.ico" />
+    <Resource Include="..\R5Flowstate.Shell\Assets\season_s30.jpg" Link="Assets\season_s30.jpg" />
+    <Resource Include="..\R5Flowstate.Shell\Assets\season_s21.jpg" Link="Assets\season_s21.jpg" />
   </ItemGroup>
 
 </Project>

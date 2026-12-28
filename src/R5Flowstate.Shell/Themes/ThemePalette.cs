@@ -45,6 +45,9 @@ static class ThemePalette
             {
                 foreach (var key in dict.Keys)
                 {
+                    // Pictures, replaced below; the server tool does not carry the S21 ones.
+                    if (key is IconKey or SetupBackgroundKey)
+                        continue;
                     var blue = FixedBlue(key) ?? Rotate(dict[key]);
                     if (blue is null)
                         continue;

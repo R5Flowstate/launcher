@@ -60,6 +60,7 @@ public static class OverlayPaths
         "mods/allowed_mods.vdf",
         "mods/required_mods.vdf",
         "mods/mod_policy.txt",
+        "audio/ship/audio.mprj.flowstate",
     };
 
     // Host config (stats keys, per-instance cfgs) lives under platform/cfg, which

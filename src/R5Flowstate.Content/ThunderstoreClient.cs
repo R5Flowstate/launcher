@@ -23,7 +23,6 @@ public sealed class ThunderstoreClient : IDisposable
     public const int MaxPackageListDecodedBytes = 64 * 1024 * 1024;
     public const int MaxProfileBytes = 2 * 1024 * 1024;
     public const int MaxProfileDecodedBytes = 8 * 1024 * 1024;
-    public const long MaxDownloadBytes = 2L * 1024 * 1024 * 1024;
     public const int MaxRedirects = 5;
     public const int MaxListingNameChars = 256;
     public const int MaxListingDescriptionChars = 1024;
@@ -258,8 +257,9 @@ public sealed class ThunderstoreClient : IDisposable
             response.EnsureSuccessStatusCode();
 
             var declared = response.Content.Headers.ContentLength ?? 0;
-            if (declared > MaxDownloadBytes)
-                throw new InvalidOperationException("Download exceeds size cap.");
+            var room = new DriveInfo(Path.GetFullPath(tmp)).AvailableFreeSpace;
+            if (declared > room)
+                throw new InvalidOperationException("Not enough disk space for this download.");
             if (expectedSize >= 0 && declared > 0 && declared != expectedSize)
                 throw new ModHashMismatchException("Download size does not match the reviewed copy.");
 
@@ -302,8 +302,6 @@ public sealed class ThunderstoreClient : IDisposable
 
                     stall.CancelAfter(StallTimeout);
                     done += read;
-                    if (done > MaxDownloadBytes)
-                        throw new InvalidOperationException("Download exceeds size cap.");
                     if (expectedSize >= 0 && done > expectedSize)
                         throw new ModHashMismatchException("Download is larger than the reviewed copy.");
                     hash?.AppendData(buffer, 0, read);

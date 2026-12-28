@@ -12,9 +12,8 @@ static class Program
         r5f-host -- R5Flowstate dedicated server host
 
           install  --path DIR [--game s21|s30] [--ring live|playtest]
-                                                       first install (or adopt a folder); a new
-                                                       folder defaults to s30, an existing one
-                                                       keeps its game
+                                                       first install (or adopt a folder); R5F
+                                                       2.x unless --game s21
           check                                        is an update available
           update   [--repair]                          bring files to the channel tip
           status   [--json]                            versions, instances, running pids
@@ -36,7 +35,7 @@ static class Program
           stop  [NAME]                                 stop running instances
           logs  NAME [--lines N]
 
-          mods list | add PIN... [--optional] | remove OWNER-NAME
+          mods list | add PIN... [--optional] [--allow-plugins] | remove OWNER-NAME
           mods update | sync | import PROFILE-CODE
 
         Every command takes --path DIR, or R5F_HOST_PATH, or runs in the install folder.
@@ -118,17 +117,8 @@ static class Program
         if (InstallPathPolicy.IsForbidden(path, AppContext.BaseDirectory))
             return Fail(path + " cannot hold a server install (Program Files, the launcher folder, or AppData)");
 
-        var hadConfig = File.Exists(HostConfig.ConfigPath(path));
         var cfg = HostConfig.Load(path);
-        var gameArg = a.Get("game");
-        if (!hadConfig && gameArg is null)
-        {
-            // A dedi zip folder carries no client worker, so the folder cannot say which game it is.
-            if (File.Exists(Path.Combine(path, ProcessSpawner.DediExeName)) && !GameBuilds.HasS30Worker(path))
-                return Fail(path + " already holds a server; pass --game s21 or --game s30 to adopt it");
-            cfg.Game = File.Exists(Path.Combine(path, ProcessSpawner.DediExeName)) ? GameBuilds.Detect(path) : GameBuild.S30;
-        }
-        if (gameArg is not null)
+        if (a.Get("game") is { } gameArg)
         {
             if (!HostRings.TryParseGame(gameArg, out var game))
                 return Fail("game must be s21 or s30");
@@ -534,6 +524,8 @@ static class Program
     {
         var path = ResolvePath(a);
         using var mods = new HostMods(path);
+        if (a.Has("allow-plugins"))
+            mods.AllowPlugins = _ => true;
         var status = new Progress<string>(s => Console.WriteLine("  " + s));
         var verb = a.Positional.Count > 1 ? a.Positional[1] : "list";
         var rest = a.Positional.Skip(2).ToList();

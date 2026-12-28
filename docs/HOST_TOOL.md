@@ -10,15 +10,12 @@ changed.
 r5f-host install --path D:\R5FServer
 ```
 
-`--game s30` (R5F 2.x) or `--game s21` (R5F 1.3) picks the game. A new empty
-folder defaults to s30; a folder that already has a host install keeps its game.
-Adopting a folder that already holds a server needs an explicit `--game`. A folder
-holds one game: to host the other one, install into a new folder (`r5f-host game`
-only works before anything is installed).
+This installs R5F 2.x. A folder that already has a host install keeps its game.
+`--game s21` installs the old R5F 1.3 server instead; a folder holds one game.
 
 `--ring playtest` installs the playtest build instead of live. Playtest servers
-are only listed to players who joined playtests in the launcher. S30 has no
-playtest ring yet; `--game s30 --ring playtest` is refused.
+are only listed to players who joined playtests in the launcher. R5F 2.x has
+no playtest build yet, so it is refused there.
 
 The install creates one instance called `main` on port 37015.
 
@@ -31,6 +28,9 @@ and opens this folder by itself), or from that folder run:
 ```
 r5f-host install --path .
 ```
+
+`Update and Start Server.bat` does it all with a double click: it updates, starts
+the server, and keeps it updated while it runs.
 
 From then on `r5f-host update` (or the Update button) fetches only the files
 that changed; you never need a new zip. The tool updates itself too: when a
@@ -108,6 +108,7 @@ Updates refuse to run while a server from that folder is running.
 r5f-host mods add Owner-ModName              # newest version, plus dependencies
 r5f-host mods add Owner-ModName-1.2.0        # exact version
 r5f-host mods add Owner-ModName --optional   # players may join without it
+r5f-host mods add Owner-ModName --allow-plugins   # let the DLLs in this mod run on the server
 r5f-host mods import <profile code>          # a launcher/Thunderstore profile
 r5f-host mods list
 r5f-host mods update                         # move every mod to its newest version

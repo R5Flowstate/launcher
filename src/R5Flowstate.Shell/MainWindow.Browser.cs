@@ -75,7 +75,7 @@ public partial class MainWindow
             return;
 
         ApplySimpleTab(SimpleTab.Plugins);
-        _ = RefreshPluginsAsync();
+        RefreshPlugins();
     }
 
     private void OnSimpleTabNotes(object sender, RoutedEventArgs e) =>
@@ -884,14 +884,7 @@ public partial class MainWindow
                 return;
             }
 
-            if (!await EnsureJoinPluginsAsync(listing).ConfigureAwait(true))
-            {
-                Log("Join cancelled: plugin requirements were not met.");
-                SetBrowserStatus(Loc.Get("plugins_join_cancelled"));
-                return;
-            }
-
-            var relaunch = _sessionModsForceRelaunch || _sessionPluginsForceRelaunch;
+            var relaunch = _sessionModsForceRelaunch;
             if (!LaunchArgs.IsSafeConnectHost(listing.Ip))
             {
                 Log($"Join: refusing malformed host '{listing.Ip}'");
@@ -900,10 +893,7 @@ public partial class MainWindow
                 return;
             }
 
-            if (_sessionPluginsForceRelaunch)
-                Log("Join: relaunching so plugins load");
             _sessionModsForceRelaunch = false;
-            _sessionPluginsForceRelaunch = false;
 
             var target = LaunchArgs.FormatConnectTarget(listing.Ip, listing.Port);
             // Listing `key` is unused: S21 client packet encryption is forced off.
@@ -911,8 +901,7 @@ public partial class MainWindow
             // A client we still hold a command channel to can hop servers where
             // it stands; relaunching would cost the whole load again. An
             // offline-auth client cannot pass server auth, so it relaunches.
-            // Session mod filters, newly installed mods, and plugins installed
-            // or enabled for this join are read only at boot.
+            // Session mod filters and newly installed mods are read only at boot.
             var dropDev = IsJoinWithoutDevOn();
             if (!forceRelaunch && !relaunch && !_lastClientOfflineAuth &&
                 !(dropDev && _lastClientDevLaunch) &&

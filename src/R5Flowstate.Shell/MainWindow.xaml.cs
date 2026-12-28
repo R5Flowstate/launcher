@@ -2431,8 +2431,6 @@ public partial class MainWindow : Window
         }
         RefreshDediModPolicyUi();
         PersistDediModPolicy();
-        if (!await RefreshPluginsForPlayAsync(TxtInstallRoot.Text.Trim()).ConfigureAwait(true))
-            return;
         SpawnRole(LaunchRole.Dedicated, BuildDediArgs(mapOverride: null));
         _livePlaylist = SelectedPlaylistId();
         _liveMap = SelectedMap();
@@ -2526,6 +2524,7 @@ public partial class MainWindow : Window
         {
             PersistSettingsFromUi();
             var root = TxtInstallRoot.Text.Trim();
+            OfferPluginsBeforePlay(root);
             var port = SelectedPort();
             var reuseClient = CanReuseLocalClient(root);
 
@@ -2550,9 +2549,6 @@ public partial class MainWindow : Window
                 }
                 return;
             }
-
-            if (!await RefreshPluginsForPlayAsync(root).ConfigureAwait(true))
-                return;
 
             if (syncMapCombo)
             {

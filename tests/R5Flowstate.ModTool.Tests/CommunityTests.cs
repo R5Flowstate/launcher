@@ -50,18 +50,6 @@ public sealed class CommunityTests : IDisposable
     static ModInstaller InstallerFor(byte[] zip) =>
         new(new ThunderstoreClient(null, new FixedHandler(zip)));
 
-    static byte[] PluginWasm(string text = "v1")
-    {
-        var body = Encoding.UTF8.GetBytes(text);
-        var bytes = new byte[4 + body.Length];
-        bytes[0] = 0x00;
-        bytes[1] = 0x61;
-        bytes[2] = 0x73;
-        bytes[3] = 0x6D;
-        Array.Copy(body, 0, bytes, 4, body.Length);
-        return bytes;
-    }
-
     static byte[] ModZip(string owner, string name, string version, params (string Path, byte[] Bytes)[] extra)
     {
         var ns = (owner + "_" + name).ToLowerInvariant();
@@ -175,7 +163,7 @@ public sealed class CommunityTests : IDisposable
         Directory.CreateDirectory(Path.Combine(modDir, "scripts", "vscripts"));
         Directory.CreateDirectory(Path.Combine(modDir, "paks", "Win64"));
         Directory.CreateDirectory(Path.Combine(modDir, "weapon_patches"));
-        Directory.CreateDirectory(Path.Combine(modDir, "plugins", "ann_fixture__filter"));
+        Directory.CreateDirectory(Path.Combine(modDir, "engine", "ann_fixture__filter"));
 
         File.WriteAllText(Path.Combine(modDir, "mod.vdf"),
             "\"mod\"\n{\n" +
@@ -203,9 +191,6 @@ public sealed class CommunityTests : IDisposable
         File.WriteAllText(Path.Combine(modDir, "weapon_patches", "ann_fixture__patch.vdf"),
             "\"Weapons\"\n{\n\t\"mp_weapon_r97\"\n\t{\n\t\t\"damage\" \"set:12\"\n\t}\n" +
             "\t\"mp_weapon_r301\"\n\t{\n\t\t\"damage\" \"add:1\"\n\t}\n}\n");
-        File.WriteAllBytes(Path.Combine(modDir, "plugins", "ann_fixture__filter", "plugin.json"),
-            Utf8("{\"id\":\"ann_fixture__filter\",\"version\":\"1.2.3\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\",\"events\"]}"));
-        File.WriteAllBytes(Path.Combine(modDir, "plugins", "ann_fixture__filter", "plugin.wasm"), PluginWasm());
 
         var cap = ModCapabilities.Analyze(modDir);
 
@@ -218,13 +203,7 @@ public sealed class CommunityTests : IDisposable
             "settings:settings/stock/s.json",
         }, cap.Replaces);
         Assert.Equal(new[] { "mp_weapon_r97", "mp_weapon_r301" }, cap.WeaponPatches);
-        var plugin = Assert.Single(cap.Plugins);
-        Assert.Equal("ann_fixture__filter", plugin.Id);
-        Assert.Equal("1.2.3", plugin.Version);
-        Assert.Equal("wasm", plugin.Tier);
-        Assert.Equal("both", plugin.Realm);
-        Assert.Equal(new[] { "log", "events" }, plugin.Caps);
-        Assert.Empty(plugin.Hosts);
+        Assert.Equal(new[] { "ann_fixture__filter" }, cap.Plugins);
         Assert.Equal(3, cap.Scripts);
         Assert.Equal(2, cap.Wraps);
         Assert.Equal(1, cap.Paks);
@@ -235,97 +214,12 @@ public sealed class CommunityTests : IDisposable
         var root = doc.RootElement;
         Assert.Equal(5, root.GetProperty("replaces").GetArrayLength());
         Assert.Equal(2, root.GetProperty("weapon_patches").GetArrayLength());
-        Assert.Equal("ann_fixture__filter", root.GetProperty("plugins")[0].GetProperty("id").GetString());
-        Assert.Equal("log", root.GetProperty("plugins")[0].GetProperty("caps")[0].GetString());
-        Assert.Equal(0, root.GetProperty("plugins")[0].GetProperty("hosts").GetArrayLength());
+        Assert.Equal("ann_fixture__filter", root.GetProperty("plugins")[0].GetString());
         Assert.Equal(3, root.GetProperty("scripts").GetInt32());
         Assert.Equal(2, root.GetProperty("wraps").GetInt32());
         Assert.Equal(1, root.GetProperty("paks").GetInt32());
         Assert.Equal(1, root.GetProperty("maps").GetInt32());
         Assert.Equal("api.example.com", root.GetProperty("http_hosts")[0].GetString());
-    }
-
-    [Fact]
-    public async Task CommunityPlugin_InstallWritesCommunityJsonAndEnabled_AndUninstallCleansUp()
-    {
-        var pluginId = "ann_a__filter";
-        var wasm = PluginWasm("plugin-body");
-        var zip = ModZip("Ann", "A", "1.0.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.2.3\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\",\"events\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", wasm));
-        var pkg = Pkg("Ann", "A", "1.0.0", zip.Length);
-        var result = await CommunityInstalls.InstallAsync(InstallerFor(zip), _root, pkg, null,
-            allowCommunityMods: true, curated: null, confirm: _ => true);
-
-        var rec = Assert.Single(result.Plugins);
-        Assert.Equal(pluginId, rec.Id);
-        Assert.Equal("1.2.3", rec.Version);
-        Assert.Equal(Hex(wasm), rec.Sha256);
-
-        var pluginDir = Path.Combine(_root, "platform", "plugins", pluginId, "1.2.3");
-        Assert.True(File.Exists(Path.Combine(pluginDir, "plugin.wasm")));
-        Assert.True(File.Exists(Path.Combine(pluginDir, "plugin.json")));
-        Assert.Equal(wasm, File.ReadAllBytes(Path.Combine(pluginDir, "plugin.wasm")));
-
-        var communityJson = File.ReadAllText(Path.Combine(_root, "platform", "plugins", "community.json"));
-        Assert.Equal(
-            "{\"v\":1,\"plugins\":[{\"id\":\"" + pluginId + "\",\"version\":\"1.2.3\",\"sha256\":\"" + Hex(wasm) +
-            "\",\"caps\":[\"log\",\"events\"],\"hosts\":[]}]}",
-            communityJson);
-        var enabled = File.ReadAllText(Path.Combine(_root, "platform", "plugins", "enabled.json"));
-        Assert.Equal("{\"v\":1,\"enabled\":[\"" + pluginId + "@1.2.3\"]}", enabled);
-
-        var scanned = PluginInstaller.Scan(_root);
-        Assert.Contains(scanned, f => f.Id == pluginId && f.Version == "1.2.3" && f.Tier == "wasm");
-
-        CommunityInstalls.DetachModPlugins(_root, "Ann-A");
-        ModsStore.Uninstall(_root, "Ann-A");
-        CommunityInstalls.RemoveInstallRecords(_root, "Ann-A");
-        Assert.False(Directory.Exists(pluginDir));
-        Assert.Empty(CommunityPlugins.Read(_root));
-        Assert.Empty(PluginEnablement.Read(_root));
-        Assert.Empty(CommunityInstalls.Read(_root));
-    }
-
-    [Fact]
-    public async Task CommunityPlugin_NativeTierIsRefused()
-    {
-        var pluginId = "ann_a__native";
-        var zip = ModZip("Ann", "A", "1.0.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.0.0\",\"tier\":\"native\",\"realm\":\"server\",\"api\":1,\"caps\":[\"log\"]}")));
-        var pkg = Pkg("Ann", "A", "1.0.0", zip.Length);
-        var ex = await Assert.ThrowsAsync<CommunityInstallException>(() =>
-            CommunityInstalls.InstallAsync(InstallerFor(zip), _root, pkg, null, allowCommunityMods: true,
-                curated: null, confirm: _ => true));
-        Assert.Equal("native_plugin", ex.Code);
-        Assert.True(Directory.Exists(Path.Combine(_root, "mods")));
-        Assert.False(Directory.Exists(Path.Combine(_root, "mods", "Ann-A")));
-        Assert.False(File.Exists(Path.Combine(_root, "platform", "plugins", "community.json")));
-        Assert.False(File.Exists(Path.Combine(_root, "platform", "plugins", "enabled.json")));
-        Assert.Empty(Directory.Exists(Path.Combine(_root, ".r5f", "staged"))
-            ? Directory.EnumerateFileSystemEntries(Path.Combine(_root, ".r5f", "staged"))
-            : Array.Empty<string>());
-    }
-
-    [Fact]
-    public void Reconcile_KeepsCommunityPins_CuratedRevocationStillRemoves()
-    {
-        var pluginId = "ann_a__filter";
-        CommunityPlugins.Upsert(_root, new CommunityPluginRecord(pluginId, "1.2.3", Sha('a'),
-            new[] { "log" }, Array.Empty<string>()));
-        PluginEnablement.Write(_root, new[] { pluginId + "@1.2.3" });
-
-        var now = DateTimeOffset.UtcNow;
-        var empty = new CuratedList(1, now, now.AddDays(1), Array.Empty<CuratedPackage>(), Array.Empty<CuratedRevoked>());
-        Assert.Empty(PluginEnablement.Reconcile(_root, empty));
-        Assert.Equal(new[] { pluginId + "@1.2.3" }, PluginEnablement.Read(_root));
-
-        var revoking = new CuratedList(2, now, now.AddDays(1), Array.Empty<CuratedPackage>(), Array.Empty<CuratedRevoked>(),
-            null, new[] { new CuratedPluginRevoked(pluginId, "1.2.3", "pulled") });
-        Assert.Equal(new[] { pluginId + "@1.2.3" }, PluginEnablement.Reconcile(_root, revoking));
-        Assert.Empty(PluginEnablement.Read(_root));
     }
 
     [Fact]
@@ -586,101 +480,10 @@ public sealed class CommunityTests : IDisposable
         Assert.Contains("Season 30 only", ex.Message);
     }
 
-    [Fact]
-    public async Task CommunityPlugin_VersionUpgrade_RemovesOldDirRecordAndEnabledPin()
-    {
-        var pluginId = "ann_a__filter";
-        var wasm1 = PluginWasm("v1");
-        var wasm2 = PluginWasm("v2");
-        var zip1 = ModZip("Ann", "A", "1.0.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.2.3\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", wasm1));
-        var zip2 = ModZip("Ann", "A", "1.1.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.3.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\",\"http\"],\"hosts\":[\"api.example.com\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", wasm2));
-
-        await CommunityInstalls.InstallAsync(InstallerFor(zip1), _root, Pkg("Ann", "A", "1.0.0", zip1.Length), null,
-            allowCommunityMods: true, curated: null, confirm: _ => true);
-        var oldDir = Path.Combine(_root, "platform", "plugins", pluginId, "1.2.3");
-        Assert.True(Directory.Exists(oldDir));
-        Assert.Equal(new[] { pluginId + "@1.2.3" }, PluginEnablement.Read(_root));
-
-        var result = await CommunityInstalls.InstallAsync(InstallerFor(zip2), _root, Pkg("Ann", "A", "1.1.0", zip2.Length), null,
-            allowCommunityMods: true, curated: null, confirm: _ => true);
-        var rec = Assert.Single(result.Plugins);
-        Assert.Equal("1.3.0", rec.Version);
-
-        var newDir = Path.Combine(_root, "platform", "plugins", pluginId, "1.3.0");
-        Assert.True(Directory.Exists(newDir));
-        Assert.False(Directory.Exists(oldDir));
-        Assert.Equal(wasm2, File.ReadAllBytes(Path.Combine(newDir, "plugin.wasm")));
-
-        var plugins = CommunityPlugins.Read(_root);
-        var only = Assert.Single(plugins);
-        Assert.Equal(pluginId, only.Id);
-        Assert.Equal("1.3.0", only.Version);
-        Assert.Equal(Hex(wasm2), only.Sha256);
-        Assert.Equal(new[] { "api.example.com" }, only.Hosts);
-        Assert.Equal("{\"v\":1,\"enabled\":[\"" + pluginId + "@1.3.0\"]}",
-            File.ReadAllText(Path.Combine(_root, "platform", "plugins", "enabled.json")));
-
-        var scanned = PluginInstaller.Scan(_root);
-        var onlyScanned = Assert.Single(scanned);
-        Assert.Equal("1.3.0", onlyScanned.Version);
-
-        var installs = CommunityInstalls.Read(_root);
-        var install = Assert.Single(installs);
-        Assert.Equal("Ann-A-1.1.0", install.Pin);
-
-        var disabled = CommunityInstalls.EnableCommunityPlugin(_root, pluginId, "1.3.0", EmptyList());
-        Assert.Null(disabled);
-        Assert.Equal(new[] { pluginId + "@1.3.0" }, PluginEnablement.Read(_root));
-        Assert.Equal("revoked", CommunityInstalls.EnableCommunityPlugin(_root, pluginId, "1.3.0", RevokedPluginList(pluginId, "1.3.0")));
-    }
-
     static CuratedList EmptyList()
     {
         var now = DateTimeOffset.UtcNow;
         return new CuratedList(1, now, now.AddDays(1), Array.Empty<CuratedPackage>(), Array.Empty<CuratedRevoked>());
-    }
-
-    static CuratedList RevokedPluginList(string id, string version)
-    {
-        var now = DateTimeOffset.UtcNow;
-        return new CuratedList(2, now, now.AddDays(1), Array.Empty<CuratedPackage>(), Array.Empty<CuratedRevoked>(),
-            null, new[] { new CuratedPluginRevoked(id, version, "pulled") });
-    }
-
-    [Fact]
-    public void PluginManifest_RejectsV2Violations_AndWasmLayoutIsShippable()
-    {
-        Assert.True(ModInstaller.IsShippableEntry("plugins/ann_a__filter/plugin.wasm"));
-        Assert.True(ModInstaller.IsShippableEntry("Ann-A/plugins/ann_a__filter/plugin.wasm"));
-        Assert.False(ModInstaller.IsShippableEntry("plugins/ann_a__filter/src/plugin.wasm"));
-        Assert.False(ModInstaller.IsShippableEntry("plugin.wasm"));
-
-        Assert.Throws<InvalidOperationException>(() => PluginManifestReader.Parse(Utf8(
-            "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"http\"]}")));
-        Assert.Throws<InvalidOperationException>(() => PluginManifestReader.Parse(Utf8(
-            "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":1,\"caps\":[\"log\"],\"hosts\":[\"api.example.com\"]}")));
-        Assert.Throws<InvalidOperationException>(() => PluginManifestReader.Parse(Utf8(
-            "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":1,\"caps\":[\"files\"]}")));
-        Assert.Throws<InvalidOperationException>(() => PluginManifestReader.Parse(Utf8(
-            "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"],\"hosts\":[\"https://api.example.com\"]}")));
-        Assert.Throws<InvalidOperationException>(() => PluginManifestReader.Parse(Utf8(
-            "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":1,\"caps\":[\"log\"],\"extra\":1}")));
-        foreach (var bad in new[] { "localhost", "sub.localhost", "box.local", "local", "127.0.0.1", "10.0.0.8" })
-        {
-            Assert.Throws<InvalidOperationException>(() => PluginManifestReader.Parse(Utf8(
-                "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"http\"],\"hosts\":[\"" + bad + "\"]}")));
-        }
-
-        var ok = PluginManifestReader.Parse(Utf8(
-            "{\"id\":\"ann_a__p\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"http\"],\"hosts\":[\"api.example.com\"]}"));
-        Assert.Equal("ann_a__p", ok.Id);
-        Assert.Equal(new[] { "api.example.com" }, ok.Hosts);
     }
 
     [Fact]
@@ -707,209 +510,6 @@ public sealed class CommunityTests : IDisposable
         Assert.Equal(8, cap.HttpHosts.Count);
         Assert.Equal("h0.example.com", cap.HttpHosts[0]);
         Assert.Equal("h7.example.com", cap.HttpHosts[7]);
-    }
-
-    string WriteZipFile(byte[] zip)
-    {
-        var path = Path.Combine(_root, Guid.NewGuid().ToString("N") + ".zip");
-        File.WriteAllBytes(path, zip);
-        return path;
-    }
-
-    static string[] StagedEntries(string root)
-    {
-        var staged = Path.Combine(root, ".r5f", "staged");
-        return Directory.Exists(staged)
-            ? Directory.EnumerateFileSystemEntries(staged).Select(f => Path.GetFileName(f) ?? string.Empty).ToArray()
-            : Array.Empty<string>();
-    }
-
-    [Fact]
-    public async Task InstallLocal_WithPlugin_UsesCommunityRules_RecordsLocalAndCleansUp()
-    {
-        var pluginId = "ann_a__filter";
-        var wasm = PluginWasm("local-plugin-body");
-        var zip = ModZip("Ann", "A", "1.0.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.2.3\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\",\"http\"],\"hosts\":[\"api.example.com\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", wasm));
-        var zipPath = WriteZipFile(zip);
-
-        var disabled = await Assert.ThrowsAsync<CommunityInstallException>(() =>
-            CommunityInstalls.InstallLocalAsync(InstallerFor(zip), _root, zipPath, "Ann-A", allowCommunityMods: false,
-                curated: null, confirm: _ => true));
-        Assert.Equal("community_disabled", disabled.Code);
-        Assert.False(Directory.Exists(Path.Combine(_root, "mods", "Ann-A")));
-        Assert.False(File.Exists(Path.Combine(_root, ".r5f", "community.json")));
-        Assert.False(File.Exists(Path.Combine(_root, "platform", "plugins", "community.json")));
-        Assert.False(File.Exists(Path.Combine(_root, "platform", "plugins", "enabled.json")));
-        Assert.Empty(StagedEntries(_root));
-
-        var cancelled = await Assert.ThrowsAsync<CommunityInstallException>(() =>
-            CommunityInstalls.InstallLocalAsync(InstallerFor(zip), _root, zipPath, "Ann-A", allowCommunityMods: true,
-                curated: null, confirm: _ => false));
-        Assert.Equal("cancelled", cancelled.Code);
-        Assert.False(Directory.Exists(Path.Combine(_root, "mods", "Ann-A")));
-        Assert.Empty(StagedEntries(_root));
-
-        ModCapabilities? shown = null;
-        var result = await CommunityInstalls.InstallLocalAsync(InstallerFor(zip), _root, zipPath, "Ann-A",
-            allowCommunityMods: true, curated: null, confirm: cap => { shown = cap; return true; });
-        Assert.NotNull(shown);
-        Assert.Equal(new[] { "api.example.com" }, Assert.Single(shown!.Plugins).Hosts);
-        var rec = Assert.Single(result.Plugins);
-        Assert.Equal(pluginId, rec.Id);
-        Assert.NotNull(result.Record);
-        Assert.True(result.Record!.Local);
-        Assert.StartsWith("local:", result.Record.Pin, StringComparison.Ordinal);
-        Assert.False(CuratedCatalog.IsDependencyPin(result.Record.Pin));
-        Assert.DoesNotContain("Ann-A-1.0.0", result.Record.Pin, StringComparison.Ordinal);
-
-        var installs = CommunityInstalls.Read(_root);
-        Assert.True(Assert.Single(installs).Local);
-        Assert.True(CommunityInstalls.HasRecord(installs, "Ann-A", "1.0.0"));
-        var json = File.ReadAllText(Path.Combine(_root, ".r5f", "community.json"));
-        Assert.Contains("\"local\":true", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("Ann-A-1.0.0", json, StringComparison.Ordinal);
-        Assert.Equal(new[] { pluginId + "@1.2.3" }, PluginEnablement.Read(_root));
-        Assert.True(File.Exists(Path.Combine(_root, "platform", "plugins", pluginId, "1.2.3", "plugin.wasm")));
-
-        var curated = new CuratedList(1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1),
-            new[]
-            {
-                new CuratedPackage("Ann-A", "Ann", "A", false, "d", new[]
-                {
-                    new CuratedVersion("1.0.0", Hex(zip), zip.Length,
-                        CuratedCatalog.CanonicalDownloadUrl("Ann", "A", "1.0.0"), DateTimeOffset.UtcNow, false,
-                        Array.Empty<string>()),
-                }),
-            },
-            Array.Empty<CuratedRevoked>());
-        var mod = ModsStore.Discover(_root).Single();
-        Assert.False(VerifiedInstalls.IsVerified(_root, mod, VerifiedInstalls.Read(_root), curated));
-
-        CommunityInstalls.DetachModPlugins(_root, "Ann-A");
-        ModsStore.Uninstall(_root, "Ann-A");
-        CommunityInstalls.RemoveInstallRecords(_root, "Ann-A");
-        Assert.False(Directory.Exists(Path.Combine(_root, "platform", "plugins", pluginId)));
-        Assert.Empty(CommunityPlugins.Read(_root));
-        Assert.Empty(PluginEnablement.Read(_root));
-        Assert.Empty(CommunityInstalls.Read(_root));
-    }
-
-    [Fact]
-    public async Task InstallLocal_WithoutPlugins_ShowsCard_DirectInstall_CancelLeavesNothing()
-    {
-        var zip = ModZip("Ann", "A", "1.0.0");
-        var zipPath = WriteZipFile(zip);
-
-        var cancelled = await Assert.ThrowsAsync<CommunityInstallException>(() =>
-            CommunityInstalls.InstallLocalAsync(InstallerFor(zip), _root, zipPath, "Ann-A", allowCommunityMods: false,
-                curated: null, confirm: _ => false));
-        Assert.Equal("cancelled", cancelled.Code);
-        Assert.False(Directory.Exists(Path.Combine(_root, "mods", "Ann-A")));
-        Assert.Empty(StagedEntries(_root));
-
-        ModCapabilities? shown = null;
-        var result = await CommunityInstalls.InstallLocalAsync(InstallerFor(zip), _root, zipPath, "Ann-A",
-            allowCommunityMods: false, curated: null, confirm: cap => { shown = cap; return true; });
-        Assert.NotNull(shown);
-        Assert.Null(result.Record);
-        Assert.Empty(result.Plugins);
-        Assert.True(Directory.Exists(Path.Combine(_root, "mods", "Ann-A")));
-        Assert.False(File.Exists(Path.Combine(_root, ".r5f", "community.json")));
-        Assert.False(File.Exists(Path.Combine(_root, "platform", "plugins", "community.json")));
-    }
-
-    [Fact]
-    public async Task Promote_Failure_RestoresModFolder_OldPluginVersion_RecordsAndEnabledPins()
-    {
-        var pluginId = "ann_a__filter";
-        var wasm1 = PluginWasm("v1");
-        var zip1 = ModZip("Ann", "A", "1.0.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.2.3\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", wasm1));
-        await CommunityInstalls.InstallAsync(InstallerFor(zip1), _root, Pkg("Ann", "A", "1.0.0", zip1.Length), null,
-            allowCommunityMods: true, curated: null, confirm: _ => true);
-        var oldModVdf = File.ReadAllText(Path.Combine(_root, "mods", "Ann-A", "mod.vdf"));
-        var oldDir = Path.Combine(_root, "platform", "plugins", pluginId, "1.2.3");
-        Assert.True(Directory.Exists(oldDir));
-
-        var wasm2 = PluginWasm("v2");
-        var zip2 = ModZip("Ann", "A", "1.1.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.3.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", wasm2),
-            ("plugins/ann_a__second/plugin.json",
-                Utf8("{\"id\":\"ann_a__second\",\"version\":\"1.0.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"]}")),
-            ("plugins/ann_a__second/plugin.wasm", PluginWasm("second")));
-        var zip2Path = WriteZipFile(zip2);
-        var staged = await InstallerFor(zip2).StageFromZipAsync(_root, zip2Path, "Ann-A");
-        var community = CommunityInstalls.PrepareLocal(_root, staged);
-        File.Delete(Path.Combine(_root, ".r5f", "staged", "Ann-A", "plugins", "ann_a__second", "plugin.wasm"));
-
-        Assert.ThrowsAny<Exception>(() => CommunityInstalls.Promote(_root, community, null, null));
-
-        Assert.Equal(oldModVdf, File.ReadAllText(Path.Combine(_root, "mods", "Ann-A", "mod.vdf")));
-        Assert.True(Directory.Exists(oldDir));
-        Assert.False(Directory.Exists(Path.Combine(_root, "platform", "plugins", pluginId, "1.3.0")));
-        Assert.False(Directory.Exists(Path.Combine(_root, "platform", "plugins", "ann_a__second")));
-        Assert.Equal(wasm1, File.ReadAllBytes(Path.Combine(oldDir, "plugin.wasm")));
-        Assert.Equal(new[] { pluginId + "@1.2.3" }, PluginEnablement.Read(_root));
-        var plugins = CommunityPlugins.Read(_root);
-        var onlyPlugin = Assert.Single(plugins);
-        Assert.Equal("1.2.3", onlyPlugin.Version);
-        var installs = CommunityInstalls.Read(_root);
-        var onlyInstall = Assert.Single(installs);
-        Assert.Equal("Ann-A-1.0.0", onlyInstall.Pin);
-        Assert.False(onlyInstall.Local);
-    }
-
-    [Fact]
-    public async Task Promote_UnreadablePluginList_FailsBeforeChanges_AndKeepsTheFile()
-    {
-        var zip = ModZip("Ann", "A", "1.0.0");
-        var staged = await InstallerFor(zip).StageFromZipAsync(_root, WriteZipFile(zip), "Ann-A");
-        var community = CommunityInstalls.PrepareLocal(_root, staged);
-        var list = Path.Combine(_root, "platform", "plugins", "community.json");
-        Directory.CreateDirectory(Path.GetDirectoryName(list)!);
-        File.WriteAllText(list, "{\"v\":1,\"plugins\":[]}");
-        using (new FileStream(list, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete))
-            Assert.ThrowsAny<Exception>(() => CommunityInstalls.Promote(_root, community, null, null));
-
-        Assert.Equal("{\"v\":1,\"plugins\":[]}", File.ReadAllText(list));
-        Assert.False(Directory.Exists(Path.Combine(_root, "mods", "Ann-A")));
-    }
-
-    [Fact]
-    public async Task Promote_Upgrade_DoesNotReenableDisabledPlugin()
-    {
-        var pluginId = "ann_a__filter";
-        var zip1 = ModZip("Ann", "A", "1.0.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.2.3\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", PluginWasm("v1")));
-        await CommunityInstalls.InstallAsync(InstallerFor(zip1), _root, Pkg("Ann", "A", "1.0.0", zip1.Length), null,
-            allowCommunityMods: true, curated: null, confirm: _ => true);
-        PluginEnablement.Disable(_root, pluginId);
-        Assert.Empty(PluginEnablement.Read(_root));
-
-        var zip2 = ModZip("Ann", "A", "1.1.0",
-            ("plugins/" + pluginId + "/plugin.json",
-                Utf8("{\"id\":\"" + pluginId + "\",\"version\":\"1.3.0\",\"tier\":\"wasm\",\"realm\":\"both\",\"api\":2,\"caps\":[\"log\"]}")),
-            ("plugins/" + pluginId + "/plugin.wasm", PluginWasm("v2")));
-        await CommunityInstalls.InstallAsync(InstallerFor(zip2), _root, Pkg("Ann", "A", "1.1.0", zip2.Length), null,
-            allowCommunityMods: true, curated: null, confirm: _ => true);
-
-        Assert.Empty(PluginEnablement.Read(_root));
-        Assert.True(Directory.Exists(Path.Combine(_root, "platform", "plugins", pluginId, "1.3.0")));
-        Assert.False(Directory.Exists(Path.Combine(_root, "platform", "plugins", pluginId, "1.2.3")));
-        Assert.Equal("1.3.0", Assert.Single(CommunityPlugins.Read(_root)).Version);
-
-        var err = CommunityInstalls.EnableCommunityPlugin(_root, pluginId, "1.3.0", EmptyList());
-        Assert.Null(err);
-        Assert.Equal(new[] { pluginId + "@1.3.0" }, PluginEnablement.Read(_root));
     }
 
     sealed class FixedHandler : HttpMessageHandler

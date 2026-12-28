@@ -16,14 +16,14 @@ public sealed record StagedMod(string Id, string Folder, string Version)
 public sealed class EngineModPackageException : InvalidOperationException
 {
     public const string Code = "engine_mod_requires_launcher";
-    public EngineModPackageException() : base("this mod carries an engine mod; install it from the launcher") { }
+    public EngineModPackageException() : base("this mod has a plugin; install it from the launcher") { }
 }
 
 public sealed class ModInstaller
 {
-    public const int MaxZipEntries = 5000;
-    public const long MaxUncompressedBytes = 2L * 1024 * 1024 * 1024;
+    public const int MaxZipEntries = 65536;
     public const int MaxCompressionRatio = 100;
+    const long MinFreeBytes = 256L * 1024 * 1024;
     public const int MaxFolderDepth = 8;
 
     // Content types a mod can legitimately ship. Anything else refuses the whole archive:
@@ -37,23 +37,53 @@ public sealed class ModInstaller
         ".ttf", ".otf",
     };
 
-    // Plugin source travels with its mod for review. Nothing on a player's PC compiles or loads it.
-    static readonly HashSet<string> PluginSourceExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".c", ".cpp", ".h", ".hpp", ".inc",
-    };
-
-    /// <summary>Whether a mod archive may carry <paramref name="relative"/>. C/C++ source only under <c>plugins/&lt;id&gt;/src/</c>; engine/ is only the launcher engine flow.</summary>
+    /// <summary>Whether a mod archive may carry <paramref name="relative"/>. engine/ is only the launcher engine flow.</summary>
     public static bool IsShippableEntry(string relative)
     {
         if (HasEngineSegment(relative))
             return false;
-        var ext = Path.GetExtension(relative);
-        if (AllowedExtensions.Contains(ext))
-            return true;
-        if (string.Equals(ext, ".wasm", StringComparison.OrdinalIgnoreCase) && IsPluginBinaryPath(relative))
-            return true;
-        return PluginSourceExtensions.Contains(ext) && IsPluginSourcePath(relative);
+        return AllowedExtensions.Contains(Path.GetExtension(relative));
+    }
+
+    static readonly HashSet<string> PluginSourceExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "", ".c", ".cc", ".cpp", ".h", ".hpp", ".inc", ".inl", ".asm", ".def", ".txt", ".md", ".json",
+    };
+
+    // engine/<id>/<file>, at the mod root or one wrapper folder above it.
+    static string[]? PluginParts(string relative)
+    {
+        var parts = relative.Split('/');
+        for (var i = 0; i <= 1 && i + 2 < parts.Length; i++)
+        {
+            if (parts[i] == "engine" && EngineMods.IsEngineId(parts[i + 1]))
+                return parts[(i + 2)..];
+        }
+
+        return null;
+    }
+
+    static bool IsPluginDll(string relative) =>
+        PluginParts(relative) is [var file] && EngineMods.IsDllName(file);
+
+    static bool IsPluginEntry(string relative) => PluginParts(relative) switch
+    {
+        ["engine.json"] => true,
+        [var file] => EngineMods.IsDllName(file) || file.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase),
+        ["src", .. var rest] => PluginSourceExtensions.Contains(Path.GetExtension(rest[^1])),
+        _ => false,
+    };
+
+    static void VerifyPlugins(string staging)
+    {
+        if (!SafePath.TryJoin(staging, "engine", out var dir) || !Directory.Exists(dir))
+            return;
+        foreach (var plugin in Directory.EnumerateDirectories(dir))
+        {
+            var id = Path.GetFileName(plugin);
+            if (!EngineMods.TryVerifyPackage(plugin, id, out _, out var error))
+                throw new InvalidOperationException("Plugin " + id + ": " + error);
+        }
     }
 
     public static bool HasEngineSegment(string relative)
@@ -67,40 +97,13 @@ public sealed class ModInstaller
         return false;
     }
 
-    // Only the plugin artifact itself may be wasm; source dirs stay source only.
-    static bool IsPluginBinaryPath(string relative)
-    {
-        var parts = relative.Split('/');
-        for (var i = 0; i <= 1 && i + 2 < parts.Length; i++)
-        {
-            if (i + 3 != parts.Length)
-                continue;
-            if (string.Equals(parts[i], "plugins", StringComparison.Ordinal) &&
-                PluginStatement.IsId(parts[i + 1]) &&
-                string.Equals(parts[i + 2], "plugin.wasm", StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
-    }
-
-    // The mod root or one wrapper folder above it.
-    static bool IsPluginSourcePath(string relative)
-    {
-        var parts = relative.Split('/');
-        for (var i = 0; i <= 1 && i + 3 < parts.Length; i++)
-        {
-            if (string.Equals(parts[i], "plugins", StringComparison.Ordinal) &&
-                PluginStatement.IsId(parts[i + 1]) &&
-                string.Equals(parts[i + 2], "src", StringComparison.Ordinal))
-                return true;
-        }
-        return false;
-    }
-
     readonly ThunderstoreClient _thunderstore;
+    readonly bool _allowPlugins;
 
-    public ModInstaller(ThunderstoreClient thunderstore)
+    /// <summary><paramref name="allowPlugins"/> lets a mod bring its plugin DLLs. They stay off until approved.</summary>
+    public ModInstaller(ThunderstoreClient thunderstore, bool allowPlugins = false)
     {
+        _allowPlugins = allowPlugins;
         _thunderstore = thunderstore ?? throw new ArgumentNullException(nameof(thunderstore));
     }
 
@@ -500,8 +503,9 @@ public sealed class ModInstaller
             Message = "Extracting mod package",
         });
 
-        var nestedName = ExtractValidated(zipPath, staging, progress, cancel);
+        var nestedName = ExtractValidated(zipPath, staging, progress, cancel, _allowPlugins);
         PromoteIfNested(staging);
+        VerifyPlugins(staging);
         cancel.ThrowIfCancellationRequested();
         progress?.Report(new ContentInstallProgress
         {
@@ -591,8 +595,9 @@ public sealed class ModInstaller
         string zipPath, string staging, string owner, string name, string version, Action<string> stage)
     {
         stage("archive");
-        ExtractValidated(zipPath, staging, progress: null, CancellationToken.None);
+        ExtractValidated(zipPath, staging, progress: null, CancellationToken.None, allowPlugins: true);
         PromoteIfNested(staging);
+        VerifyPlugins(staging);
 
         stage("mod_vdf");
         if (!SafePath.TryJoin(staging, ModsStore.ModSettingsFileName, out var vdfPath) || !File.Exists(vdfPath))
@@ -752,7 +757,8 @@ public sealed class ModInstaller
         string zipPath,
         string staging,
         IProgress<ContentInstallProgress>? progress,
-        CancellationToken cancel)
+        CancellationToken cancel,
+        bool allowPlugins = false)
     {
         Directory.CreateDirectory(staging);
 
@@ -787,9 +793,10 @@ public sealed class ModInstaller
                     "Archive entry escapes staging (zip-slip): " + entry.FullName);
             }
 
-            if (HasEngineSegment(relative))
+            var isPlugin = HasEngineSegment(relative);
+            if (isPlugin && !allowPlugins)
                 throw new EngineModPackageException();
-            if (!IsShippableEntry(relative))
+            if (isPlugin ? !IsPluginEntry(relative) : !IsShippableEntry(relative))
             {
                 throw new InvalidOperationException(
                     "Archive contains a file type mods may not ship (" + Path.GetExtension(relative) + "): " + relative);
@@ -799,8 +806,6 @@ public sealed class ModInstaller
             if (uncompressed < 0)
                 throw new InvalidOperationException("Archive entry has a negative size: " + relative);
             var compressed = entry.CompressedLength;
-            if (uncompressed > MaxUncompressedBytes)
-                throw new InvalidOperationException("Archive entry exceeds size cap: " + relative);
             if (compressed > 0 && uncompressed > compressed * (long)MaxCompressionRatio)
             {
                 throw new InvalidOperationException(
@@ -813,9 +818,9 @@ public sealed class ModInstaller
                     "Archive entry has no compressed size but a large payload: " + relative);
             }
 
+            if (uncompressed > long.MaxValue - totalUncompressed)
+                throw new InvalidOperationException("Archive sizes are not valid.");
             totalUncompressed += uncompressed;
-            if (totalUncompressed > MaxUncompressedBytes)
-                throw new InvalidOperationException("Archive uncompressed size exceeds 2 GiB cap.");
 
             var top = TopSegment(relative);
             if (top.Length > 0)
@@ -825,6 +830,13 @@ public sealed class ModInstaller
                 else if (!string.Equals(nested, top, StringComparison.OrdinalIgnoreCase))
                     nestedAmbiguous = true;
             }
+        }
+
+        var free = new DriveInfo(Path.GetFullPath(staging)).AvailableFreeSpace;
+        if (totalUncompressed > free - MinFreeBytes)
+        {
+            throw new InvalidOperationException(
+                "Not enough disk space: this mod needs " + (totalUncompressed / 1048576) + " MB and " + (free / 1048576) + " MB is free.");
         }
 
         long written = 0;
@@ -861,7 +873,7 @@ public sealed class ModInstaller
                     var take = Math.Min(head.Length - headLen, read);
                     Array.Copy(buffer, 0, head, headLen, take);
                     headLen += take;
-                    if (LooksExecutable(head, headLen))
+                    if (LooksExecutable(head, headLen) && !IsPluginDll(relative))
                         throw new InvalidOperationException("Archive contains an executable image: " + relative);
                 }
 
@@ -869,7 +881,7 @@ public sealed class ModInstaller
                 written += read;
                 if (copied > entry.Length)
                     throw new InvalidOperationException("Archive entry exceeded declared size: " + relative);
-                if (written > MaxUncompressedBytes)
+                if (written > totalUncompressed)
                     throw new InvalidOperationException("Archive uncompressed size exceeds 2 GiB cap.");
                 output.Write(buffer, 0, read);
 

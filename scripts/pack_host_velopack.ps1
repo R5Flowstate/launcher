@@ -27,6 +27,11 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 if (Test-Path $publish) {
     Remove-Item -Recurse -Force $publish
 }
+# A newly linked picture with an old timestamp does not refresh the cached resource blob.
+$guiObj = Join-Path $RepoRoot "src\R5Flowstate.Host.Gui\obj"
+if (Test-Path $guiObj) {
+    Get-ChildItem $guiObj -Recurse -Filter "*.g.resources" | Remove-Item -Force
+}
 foreach ($proj in @($gui, $cli)) {
     Write-Host "publish $proj -> $publish  version $Version"
     dotnet publish $proj -c Release -r win-x64 --self-contained true -o $publish -p:Version=$Version
@@ -64,7 +69,7 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
     --channel win `
     --packTitle "R5Flowstate Server" `
     --packAuthors "CafeFPS" `
-    --icon (Join-Path $RepoRoot "src\R5Flowstate.Shell\Assets\app.ico") `
+    --icon (Join-Path $RepoRoot "src\R5Flowstate.Shell\Assets\app_s30.ico") `
     --outputDir $OutputDir
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -138,7 +138,7 @@ public partial class MainWindow
     }
 
     ModInstaller ModsInstaller() =>
-        _modInstaller ??= new ModInstaller(ModsThunderstore());
+        _modInstaller ??= new ModInstaller(ModsThunderstore(), allowPlugins: true);
 
     static bool ThunderstoreLive => ProductConstants.ThunderstoreEnabled;
 
@@ -431,20 +431,9 @@ public partial class MainWindow
             lines.Add(Loc.Format("mods_cap_contacts", string.Join(", ", cap.HttpHosts)));
         if (cap.WeaponPatches.Count > 0)
             lines.Add(Loc.Format("mods_cap_weapon_patches", string.Join(", ", cap.WeaponPatches)));
-        if (cap.Plugins.Count > 0)
-        {
-            var parts = cap.Plugins.Select(p =>
-            {
-                var text = p.Id + "@" + p.Version + " (" + p.Tier + ", " + p.Realm + ")";
-                if (p.Caps.Count > 0)
-                    text += " [" + string.Join(", ", p.Caps) + "]";
-                if (p.Hosts.Count > 0)
-                    text += "; " + Loc.Format("mods_cap_contacts", string.Join(", ", p.Hosts));
-                return text;
-            });
-            lines.Add(Loc.Format("mods_cap_plugins", string.Join("; ", parts)));
-        }
 
+        if (cap.Plugins.Count > 0)
+            lines.Add(Loc.Format("mods_cap_plugins", string.Join(", ", cap.Plugins)));
         if (cap.Scripts > 0 || cap.Wraps > 0 || cap.Paks > 0 || cap.Maps > 0)
             lines.Add(Loc.Format("mods_cap_counts", cap.Scripts, cap.Wraps, cap.Paks, cap.Maps));
         if (lines.Count == 0)
@@ -704,21 +693,6 @@ public partial class MainWindow
         BindInstalledMods();
     }
 
-    void SyncModPlugins(string root, string folder, bool enabled)
-    {
-        try
-        {
-            if (!enabled)
-                CommunityInstalls.DetachModPlugins(root, folder);
-            else
-                CommunityInstalls.AttachModPlugins(root, folder, _settings.AllowCommunityMods, line => Log("Mods: " + line));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            Log("Mods: plugin sync failed: " + ex.Message);
-        }
-    }
-
     void OnModEnabledChanged(object sender, RoutedEventArgs e)
     {
         if (_suppressModEvents)
@@ -731,7 +705,6 @@ public partial class MainWindow
         try
         {
             ModsStore.SetEnabled(root, row.Id, wanted);
-            SyncModPlugins(root, row.FolderName, wanted);
 
             _suppressModEvents = true;
             row.Enabled = wanted;
@@ -984,15 +957,6 @@ public partial class MainWindow
         {
             await Task.Run(() =>
             {
-                try
-                {
-                    CommunityInstalls.DetachModPlugins(root, row.FolderName);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-                {
-                    Log("Mods: detach plugins failed: " + ex.Message);
-                }
-
                 ModsStore.Uninstall(root, row.FolderName);
                 try
                 {
@@ -1083,27 +1047,13 @@ public partial class MainWindow
                 !Directory.Exists(stagedDir))
                 throw new InvalidOperationException("Staged mod folder is missing.");
 
-            if (CommunityInstalls.HasPluginWasm(stagedDir))
-            {
-                if (!_settings.AllowCommunityMods && !AskEnableCommunityMods())
-                    return Loc.Get("mods_community_off_install");
-
-                var community = CommunityInstalls.PrepareLocal(root, staged);
-                if (!ConfirmCommunityInstall(community))
-                    return string.Empty;
-                SetModsStatus(Loc.Get("mods_installing"));
-                CommunityInstalls.Promote(root, community, _curated, line => Log("Mods: " + line), local: true);
-                promoted = true;
-            }
-            else
-            {
-                var cap = ModCapabilities.Analyze(stagedDir);
-                if (!ConfirmLocalCapabilityCard(staged, cap))
-                    return string.Empty;
-                SetModsStatus(Loc.Get("mods_installing"));
-                ModInstaller.CommitStaged(root, staged);
-                promoted = true;
-            }
+            var cap = ModCapabilities.Analyze(stagedDir);
+            if (!ConfirmLocalCapabilityCard(staged, cap))
+                return string.Empty;
+            SetModsStatus(Loc.Get("mods_installing"));
+            ModInstaller.CommitStaged(root, staged);
+            promoted = true;
+            OfferPluginApproval(root, staged.Folder);
 
             await LoadInstalledModsCoreAsync().ConfigureAwait(true);
             RefreshDediModPolicyUi();
@@ -1189,8 +1139,7 @@ public partial class MainWindow
             var root = ModsInstallRoot();
             _catalogRoot = root;
             var curated = await CuratedCatalog.LoadAsync(root, refresh, ModsLifetime,
-                log: line => Log("Mods: " + line), gameCopyOptional: true).ConfigureAwait(true);
-            EngineMods.ReconcileRevoked(root, curated, DateTime.UtcNow.ToString("yyyy-MM-dd"), line => Log("Engine mods: " + line));
+                log: line => Log("Mods: " + line)).ConfigureAwait(true);
             IReadOnlyList<ModPackage> listing = Array.Empty<ModPackage>();
             try
             {
@@ -1647,6 +1596,7 @@ public partial class MainWindow
                     Log("Mods: community record cleanup failed: " + ex.Message);
                 }
 
+                OfferPluginApproval(root, installed.FolderName);
                 item.DownloadedBytes = item.SizeBytes;
                 item.DoneText = Loc.Format(
                     "mods_q_done",
@@ -1672,7 +1622,8 @@ public partial class MainWindow
                 {
                     item.Phase = 3;
                     UpdateQueueUi();
-                    CommunityInstalls.Promote(root, staged, curated, line => Log("Mods: " + line));
+                    CommunityInstalls.Promote(root, staged, curated);
+                    OfferPluginApproval(root, staged.Folder);
                     item.DownloadedBytes = item.SizeBytes;
                     item.DoneText = Loc.Format(
                         "mods_q_done",

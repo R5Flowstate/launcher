@@ -66,7 +66,7 @@ public sealed class HostConfig
     {
         var path = ConfigPath(installPath);
         if (!File.Exists(path))
-            return new HostConfig();
+            return new HostConfig { Game = GameBuild.S30 };
         var cfg = JsonSerializer.Deserialize<HostConfig>(File.ReadAllText(path), Json) ?? new HostConfig();
         cfg.Instances.RemoveAll(i => !HostInstance.IsValidName(i.Name));
         return cfg;

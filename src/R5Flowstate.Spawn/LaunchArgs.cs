@@ -313,7 +313,7 @@ public static class LaunchArgs
 
         RemoveDisabled(tokens, options.Disabled, ClientCoreKeys);
         if (profile == LaunchProfile.ShippingPlayer)
-            StripUnsignedPluginFlags(tokens);
+            StripPluginDevFlags(tokens);
         return tokens;
     }
 
@@ -421,7 +421,7 @@ public static class LaunchArgs
         AppendExtras(tokens, options.Extra, options.ExtraTokens);
         RemoveDisabled(tokens, options.Disabled, DediCoreKeys);
         if (profile == LaunchProfile.ShippingPlayer)
-            StripUnsignedPluginFlags(tokens);
+            StripPluginDevFlags(tokens);
         return tokens;
     }
 
@@ -922,33 +922,31 @@ public static class LaunchArgs
     }
 
     /// <summary>
-    /// Unsigned plugin lanes stay off player-profile processes. A typed extra cannot put them back.
+    /// Plugin developer flags load DLLs nobody approved, so player processes never get them.
     /// </summary>
-    public static void StripUnsignedPluginFlags(List<string> tokens)
+    public static void StripPluginDevFlags(List<string> tokens)
     {
         for (var i = 0; i < tokens.Count;)
         {
             var t = tokens[i];
-            if (IsUnsignedPluginFlag(t))
+            if (!IsPluginDevFlag(t))
             {
-                tokens.RemoveAt(i);
-                if (string.Equals(t, "-plugin_dev", StringComparison.OrdinalIgnoreCase) &&
-                    i < tokens.Count &&
-                    !tokens[i].StartsWith('-') &&
-                    !tokens[i].StartsWith('+'))
-                    tokens.RemoveAt(i);
+                i++;
                 continue;
             }
 
-            i++;
+            tokens.RemoveAt(i);
+            if (!t.Contains('=') && i < tokens.Count && !tokens[i].StartsWith('-') && !tokens[i].StartsWith('+'))
+                tokens.RemoveAt(i);
         }
     }
 
-    public static bool IsUnsignedPluginFlag(string token) =>
-        token.Equals("-plugins_unsigned", StringComparison.OrdinalIgnoreCase) ||
-        token.Equals("-plugin_dev", StringComparison.OrdinalIgnoreCase) ||
-        token.StartsWith("-plugins_unsigned=", StringComparison.OrdinalIgnoreCase) ||
-        token.StartsWith("-plugin_dev=", StringComparison.OrdinalIgnoreCase);
+    public static bool IsPluginDevFlag(string token)
+    {
+        var name = token.Split('=')[0];
+        return name.Equals("-engine_dev", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("-engine_mods", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Drop -dev / -developer / -devsdk from a client argv.</summary>
     public static void StripDevClientTokens(List<string> tokens)

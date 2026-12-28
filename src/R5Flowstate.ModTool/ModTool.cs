@@ -32,10 +32,8 @@ public static class ModTool
     const int ExitNetwork = 4;
 
     internal static IReadOnlyList<CuratedKey> Keys = CuratedCatalog.PinnedKeys;
-    internal static IReadOnlyList<CuratedKey> PluginKeys = CuratedKeys.PluginKeys;
     internal static string CuratedUrl = CuratedCatalog.Url;
     internal static Func<HttpMessageHandler?> CuratedHandler = () => null;
-    internal static Func<HttpMessageHandler?> PluginHandler = () => null;
     internal static Func<ThunderstoreClient> NewThunderstore = () => new ThunderstoreClient();
     internal static Func<DateTimeOffset> Clock = () => DateTimeOffset.UtcNow;
 
@@ -88,9 +86,6 @@ public static class ModTool
 
     static async Task<int> RunAsync(string[] args, TextWriter stdout)
     {
-        if (args.Length > 0 && args[0] == "plugins")
-            return await PluginsAsync(args, stdout).ConfigureAwait(false);
-
         if (!TryParse(args, out var op, out var err))
             return Finish(stdout, null, false, "bad_args", err, ExitBadArgs);
 
@@ -132,7 +127,7 @@ public static class ModTool
         catch (EngineModPackageException)
         {
             return Finish(stdout, root, false, EngineModPackageException.Code,
-                "This mod contains an engine mod that runs as a program on your PC. Install it from the launcher, then join again.", ExitRefused);
+                "This mod has a plugin, a program that runs on your PC. Install it from the launcher, then join again.", ExitRefused);
         }
         catch (Exception ex) when (IsNetwork(ex))
         {
@@ -181,7 +176,7 @@ public static class ModTool
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         return CuratedCatalog.LoadAsync(root, refresh, cts.Token, CuratedHandler(), Keys, Clock, CuratedUrl,
-            line => Log(root, line), PluginKeys);
+            line => Log(root, line));
     }
 
     static async Task<int> CatalogAsync(TextWriter stdout, string root, bool refresh)
@@ -483,14 +478,6 @@ public static class ModTool
                 return built;
             }
 
-            if (cv.Engine && action != "keep")
-            {
-                built.ErrorCode = EngineModPackageException.Code;
-                built.ErrorMessage = "This mod contains an engine mod that runs as a program on your PC. Install it from the launcher, then join again.";
-                built.Exit = ExitRefused;
-                return built;
-            }
-
             if (!UrlIsThunderstore(step.Version.DownloadUrl) && action != "keep")
             {
                 built.ErrorCode = "refused";
@@ -778,262 +765,6 @@ public static class ModTool
         {
             // Logging must not change the exit code.
         }
-    }
-
-    static async Task<int> PluginsAsync(string[] args, TextWriter stdout)
-    {
-        if (args.Length < 2)
-            return Finish(stdout, null, false, "bad_args", "usage: plugins <list|install|enable|disable|uninstall> --install-root <dir>", ExitBadArgs);
-        var verb = args[1];
-        if (verb is not ("list" or "install" or "enable" or "disable" or "uninstall"))
-            return Finish(stdout, null, false, "bad_op", "unknown plugins op", ExitBadArgs);
-
-        string? rootArg = null;
-        string? idArg = null;
-        var refresh = false;
-        for (var i = 2; i < args.Length; i++)
-        {
-            var flag = args[i];
-            if (flag == "--refresh")
-            {
-                refresh = true;
-                continue;
-            }
-
-            if (flag == "--install-root")
-            {
-                if (rootArg is not null || i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                    return Finish(stdout, null, false, "bad_args", "missing --install-root", ExitBadArgs);
-                rootArg = args[++i];
-                continue;
-            }
-
-            if (flag.StartsWith("--", StringComparison.Ordinal))
-                return Finish(stdout, null, false, "bad_args", "unknown argument", ExitBadArgs);
-            if (idArg is not null)
-                return Finish(stdout, null, false, "bad_args", "unexpected argument", ExitBadArgs);
-            if (flag.Length > 80)
-                return Finish(stdout, null, false, "bad_args", "plugin id is too long", ExitBadArgs);
-            idArg = flag;
-        }
-
-        if (verb == "list" && idArg is not null)
-            return Finish(stdout, null, false, "bad_args", "arguments do not match the op", ExitBadArgs);
-        if (verb != "list" && string.IsNullOrWhiteSpace(idArg))
-            return Finish(stdout, null, false, "bad_args", "missing plugin id", ExitBadArgs);
-        if (!TryInstallRoot(rootArg, out var root, out var rootErr))
-            return Finish(stdout, null, false, "bad_root", rootErr, ExitRefused);
-
-        try
-        {
-            return verb switch
-            {
-                "list" => await PluginsListAsync(stdout, root, refresh).ConfigureAwait(false),
-                "install" => await PluginsInstallAsync(stdout, root, idArg!, refresh).ConfigureAwait(false),
-                "enable" => await PluginsEnableAsync(stdout, root, idArg!, refresh).ConfigureAwait(false),
-                "disable" => PluginsDisable(stdout, root, idArg!),
-                _ => PluginsUninstall(stdout, root, idArg!),
-            };
-        }
-        catch (CuratedListException ex)
-        {
-            Log(root, "curated list: " + ex.Message);
-            return Finish(stdout, root, false, "catalog_unavailable", "The mod list could not be checked. Try again later.", ExitNetwork);
-        }
-        catch (PluginInstallException ex)
-        {
-            return Finish(stdout, root, false, ex.Code, ex.Message, ex.Code == "network" ? ExitNetwork : ExitRefused);
-        }
-        catch (Exception ex) when (IsNetwork(ex))
-        {
-            return Finish(stdout, root, false, "network", ex.Message, ExitNetwork);
-        }
-        catch (Exception ex)
-        {
-            return Finish(stdout, root, false, "error", ex.Message, ExitOther);
-        }
-    }
-
-    static async Task<CuratedList> LoadPluginsListAsync(string root, bool refresh)
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        return await CuratedCatalog.LoadAsync(root, refresh, cts.Token, CuratedHandler(), Keys, Clock, CuratedUrl,
-            line => Log(root, line), PluginKeys).ConfigureAwait(false);
-    }
-
-    static async Task<int> PluginsListAsync(TextWriter stdout, string root, bool refresh)
-    {
-        var list = await LoadPluginsListAsync(root, refresh).ConfigureAwait(false);
-        var enabled = new HashSet<string>(PluginEnablement.Read(root), StringComparer.Ordinal);
-        var shown = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var plugin in list.Plugins)
-        {
-            var pin = plugin.Id + "@" + plugin.Version;
-            shown.Add(pin);
-            var removed = list.IsPluginRevoked(plugin.Id, plugin.Version);
-            Emit(stdout, new
-            {
-                ev = "plugin",
-                id = plugin.Id,
-                version = plugin.Version,
-                tier = plugin.Tier,
-                realm = plugin.Realm,
-                first_party = plugin.FirstParty,
-                caps = plugin.Caps,
-                enabled = enabled.Contains(pin) && !removed,
-                installed = PluginInstaller.IsInstalled(root, plugin),
-                removed,
-            });
-        }
-
-        foreach (var file in PluginInstaller.Scan(root, line => Log(root, line)))
-        {
-            var pin = file.Id + "@" + file.Version;
-            if (!shown.Add(pin))
-                continue;
-            Emit(stdout, new
-            {
-                ev = "plugin",
-                id = file.Id,
-                version = file.Version,
-                tier = file.Tier,
-                removed = true,
-                reason = "Removed by review",
-            });
-        }
-
-        return Finish(stdout, root, true, "ok", "plugins", ExitOk);
-    }
-
-    static bool TryPluginArg(string text, out string id, out string? version, out string error)
-    {
-        id = string.Empty;
-        version = null;
-        error = string.Empty;
-        var at = text.IndexOf('@');
-        if (at < 0)
-        {
-            id = text;
-            if (!PluginStatement.IsId(id))
-            {
-                error = "plugin id is malformed";
-                return false;
-            }
-
-            return true;
-        }
-
-        id = text[..at];
-        version = text[(at + 1)..];
-        if (!PluginStatement.IsId(id) || !PluginStatement.IsVersion(version))
-        {
-            error = "plugin id is malformed";
-            return false;
-        }
-
-        return true;
-    }
-
-    static string? SelectCode(CuratedList list, string id, string? version, out CuratedPlugin? plugin)
-    {
-        plugin = null;
-        if (version is not null && list.IsPluginRevoked(id, version))
-            return "revoked";
-        plugin = list.FindPlugin(id, version);
-        if (plugin is not null)
-            return null;
-        if (version is not null)
-            return "not_in_catalog";
-        foreach (var item in list.Plugins)
-        {
-            if (item.Id == id)
-                return "revoked";
-        }
-
-        return "not_in_catalog";
-    }
-
-    static async Task<int> PluginsInstallAsync(TextWriter stdout, string root, string idArg, bool refresh)
-    {
-        if (!TryPluginArg(idArg, out var id, out var version, out var error))
-            return Finish(stdout, root, false, "bad_args", error, ExitBadArgs);
-        var list = await LoadPluginsListAsync(root, refresh).ConfigureAwait(false);
-        var code = SelectCode(list, id, version, out var plugin);
-        if (code is not null || plugin is null)
-            return Finish(stdout, root, false, code ?? "not_in_catalog", "plugin is not in the reviewed list", ExitRefused);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await PluginInstaller.InstallAsync(root, plugin, PluginHandler(), cts.Token, line => Log(root, line)).ConfigureAwait(false);
-        Emit(stdout, new
-        {
-            ev = "plugin",
-            id = plugin.Id,
-            version = plugin.Version,
-            tier = plugin.Tier,
-            installed = true,
-        });
-        return Finish(stdout, root, true, "ok", "installed", ExitOk);
-    }
-
-    static async Task<int> PluginsEnableAsync(TextWriter stdout, string root, string idArg, bool refresh)
-    {
-        if (!TryPluginArg(idArg, out var id, out var version, out var error))
-            return Finish(stdout, root, false, "bad_args", error, ExitBadArgs);
-        var list = await LoadPluginsListAsync(root, refresh).ConfigureAwait(false);
-        CuratedPlugin? plugin;
-        if (version is null)
-        {
-            plugin = null;
-            foreach (var item in list.Plugins)
-            {
-                if (item.Id != id || list.IsPluginRevoked(item.Id, item.Version))
-                    continue;
-                if (!PluginInstaller.IsInstalled(root, item))
-                    continue;
-                if (plugin is null || ModVersion.Compare(item.Version, plugin.Version) > 0)
-                    plugin = item;
-            }
-
-            if (plugin is null)
-            {
-                var why = SelectCode(list, id, null, out _);
-                var missing = why is "not_in_catalog" or "revoked" ? why : "not_installed";
-                return Finish(stdout, root, false, missing, "plugin is not installed", ExitRefused);
-            }
-        }
-        else
-        {
-            var why = SelectCode(list, id, version, out plugin);
-            if (why is not null || plugin is null)
-                return Finish(stdout, root, false, why ?? "not_in_catalog", "plugin is not in the reviewed list", ExitRefused);
-        }
-
-        var enable = PluginEnablement.TryEnable(root, plugin, list);
-        if (enable is not null)
-            return Finish(stdout, root, false, enable, "plugin was not enabled", ExitRefused);
-        Emit(stdout, new { ev = "plugin", id = plugin.Id, version = plugin.Version, enabled = true });
-        return Finish(stdout, root, true, "ok", "enabled", ExitOk);
-    }
-
-    static int PluginsDisable(TextWriter stdout, string root, string idArg)
-    {
-        if (!TryPluginArg(idArg, out var id, out var version, out var error))
-            return Finish(stdout, root, false, "bad_args", error, ExitBadArgs);
-        if (version is not null)
-            id = idArg[..idArg.IndexOf('@')];
-        PluginEnablement.Disable(root, id);
-        Emit(stdout, new { ev = "plugin", id, enabled = false });
-        return Finish(stdout, root, true, "ok", "disabled", ExitOk);
-    }
-
-    static int PluginsUninstall(TextWriter stdout, string root, string idArg)
-    {
-        if (!TryPluginArg(idArg, out var id, out _, out var error))
-            return Finish(stdout, root, false, "bad_args", error, ExitBadArgs);
-        var fail = PluginInstaller.Uninstall(root, id, line => Log(root, line));
-        if (fail is not null)
-            return Finish(stdout, root, false, "refused", fail, ExitRefused);
-        Emit(stdout, new { ev = "plugin", id, installed = false });
-        return Finish(stdout, root, true, "ok", "uninstalled", ExitOk);
     }
 
     sealed class Parsed

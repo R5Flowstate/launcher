@@ -69,8 +69,6 @@ public sealed class ServerRowViewModel : INotifyPropertyChanged
             var parts = new List<string>();
             if (Listing.RequiredMods.Count > 0)
                 parts.Add(Loc.Get("mods_req_tip") + " " + string.Join(", ", Listing.RequiredMods));
-            if (Listing.RequiredPlugins.Count > 0)
-                parts.Add(Loc.Get("plugins_req_tip") + " " + string.Join(", ", Listing.RequiredPlugins));
             if (Listing.AllowedMods.Count > 0)
                 parts.Add(Loc.Get("mods_allowlist") + ": " + string.Join(", ", Listing.AllowedMods));
             if (!string.IsNullOrWhiteSpace(Listing.ModsProfile))

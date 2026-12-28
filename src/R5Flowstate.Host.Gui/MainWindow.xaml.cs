@@ -101,7 +101,7 @@ public partial class MainWindow : Window
         _consoleTimer.Start();
         _ = CheckToolAsync();
         _ = LoadPackagesAsync();
-        var start = !string.IsNullOrWhiteSpace(_prefs.LastPath) ? _prefs.LastPath : ServerFolderAboveTool();
+        var start = ServerFolderAboveTool() ?? _prefs.LastPath;
         if (!string.IsNullOrWhiteSpace(start))
         {
             TxtPath.Text = start;
@@ -203,15 +203,12 @@ public partial class MainWindow : Window
         _running.Clear();
         _console.Clear();
 
-        var hadConfig = File.Exists(HostConfig.ConfigPath(full));
         _cfg = HostConfig.Load(full);
         if (_cfg.Instances.Count == 0)
             _cfg.Instances.Add(new HostInstance { Name = "main" });
         var gameLocked = File.Exists(HostState.StatePath(full));
         if (gameLocked)
             _cfg.Game = GameBuilds.Detect(full);
-        else if (!hadConfig)
-            _cfg.Game = File.Exists(Path.Combine(full, ProcessSpawner.DediExeName)) ? GameBuilds.Detect(full) : GameBuild.S30;
         if (!HostRings.RingAvailable(_cfg.Game, _cfg.Ring))
             _cfg.Ring = HostRing.Live;
         _loadingForm = true;
@@ -219,6 +216,7 @@ public partial class MainWindow : Window
         {
             CmbGame.SelectedIndex = _cfg.Game == GameBuild.S30 ? 0 : 1;
             CmbGame.IsEnabled = !gameLocked;
+            GamePanel.Visibility = _cfg.Game == GameBuild.S21 ? Visibility.Visible : Visibility.Collapsed;
             CmbGame.ToolTip = gameLocked ? "This folder holds this game. Pick a new folder for the other one." : null;
             CmbRing.SelectedIndex = _cfg.Ring == HostRing.Playtest ? 1 : 0;
             ApplyRingAvailability();
@@ -1371,6 +1369,9 @@ public partial class MainWindow : Window
             var result = await Task.Run(async () =>
             {
                 using var mods = new HostMods(path);
+                mods.AllowPlugins = folder => Dispatcher.Invoke(() => MessageBox.Show(this,
+                    folder + " has a plugin: a DLL that runs on this PC like any other program.\n\nLet it run on this server?",
+                    "Plugins", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
                 return await op(mods, progress).ConfigureAwait(false);
             }).ConfigureAwait(true);
             TxtModDetail.Text = result;
