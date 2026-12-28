@@ -61,6 +61,7 @@ public static class OverlayPaths
         "mods/required_mods.vdf",
         "mods/mod_policy.txt",
         "audio/ship/audio.mprj.flowstate",
+        "platform/cfg/mod_saved_settings.cfg",
     };
 
     // Host config (stats keys, per-instance cfgs) lives under platform/cfg, which
@@ -68,6 +69,8 @@ public static class OverlayPaths
     static readonly string[] PlayerOwnedPrefixes =
     {
         "platform/cfg/user/",
+        "platform/cfg/local_store/",
+        "platform/cfg/movementlab/",
     };
 
     // Disk maps. The client track owns platform/ (scripts live there) and

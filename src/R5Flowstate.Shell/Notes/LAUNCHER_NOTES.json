@@ -3,6 +3,13 @@
   "kind": "notes",
   "entries": [
     {
+      "date": "28 Dec 2026",
+      "title": "Launcher 0.1.72",
+      "items": [
+        "Fix saved mod settings being reset when restoring official files"
+      ]
+    },
+    {
       "date": "27 Dec 2026",
       "title": "Launcher 0.1.71",
       "items": [

@@ -40,6 +40,31 @@ public sealed class UpdateKeepsOnlyRealEditsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("platform/cfg/mod_saved_settings.cfg", false)]
+    [InlineData("platform/cfg/mod_saved_settings.cfg", true)]
+    [InlineData("platform/cfg/local_store/flowstate_pending_join.txt", false)]
+    [InlineData("platform/cfg/local_store/flowstate_pending_join.txt", true)]
+    public void FileTheGameSaves_IsNotAnEditAndSurvivesRestore(string saved, bool indexed)
+    {
+        const string script = "platform/cfg/mine.cfg";
+        Write(saved, "saved by the game");
+        Write(script, "added by the player");
+        if (indexed)
+        {
+            var index = new InstallFilesIndex();
+            index.Files["platform/cfg/official.cfg"] = new InstallFileState { Sha256 = new string('0', 64) };
+            InstallFilesIndexIO.Save(Path.Combine(_root, ProductConstants.InstallFilesFileName), index);
+        }
+
+        var report = OverlayEditProbe.Scan(_root, null);
+        Assert.Contains(script, report.Extra);
+        Assert.DoesNotContain(saved, report.Extra);
+
+        var next = Manifest("1.1", ("platform/cfg/official.cfg", "official"));
+        Assert.DoesNotContain(ContentReconciler.Plan(next, new InstallFilesIndex(), _root, OverlayExtractPolicy.WriteOfficial).Deletions, a => a.Path == saved);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void LeaveMyFiles_UpdatesOldOfficialFiles(bool recordedAsEdits)

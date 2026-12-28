@@ -35,7 +35,7 @@ public static class OverlayEditProbe
             foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             {
                 var rel = OverlayPaths.Norm(Path.GetRelativePath(installPath, file));
-                if (!OverlayPaths.IsOverlayOwned(rel))
+                if (!OverlayPaths.IsOverlayOwned(rel) || OverlayPaths.IsPlayerOwned(rel))
                     continue;
                 seen.Add(rel);
                 if (!official.TryGetValue(rel, out var want))
@@ -92,7 +92,7 @@ public static class OverlayEditProbe
         foreach (var kv in index.Files)
         {
             var rel = OverlayPaths.Norm(kv.Key);
-            if (!OverlayPaths.IsOverlayOwned(rel))
+            if (!OverlayPaths.IsOverlayOwned(rel) || OverlayPaths.IsPlayerOwned(rel))
                 continue;
             known.Add(rel);
 
@@ -131,7 +131,7 @@ public static class OverlayEditProbe
             foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             {
                 var rel = OverlayPaths.Norm(Path.GetRelativePath(installPath, file));
-                if (OverlayPaths.IsOverlayOwned(rel) && !known.Contains(rel))
+                if (OverlayPaths.IsOverlayOwned(rel) && !OverlayPaths.IsPlayerOwned(rel) && !known.Contains(rel))
                     report.Extra.Add(rel);
             }
         }
